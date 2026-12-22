@@ -70,7 +70,7 @@ export function openExtensions(privateDir,{fetchFn=globalThis.fetch,now=()=>Date
   let status=0,err=null;
   for(let attempt=1;attempt<=3;attempt++){
    const ac=new AbortController();const t=setTimeout(()=>ac.abort(),10_000);
-   try{const r=await fetchFn(w.url,{method:'POST',redirect:'manual',signal:ac.signal,headers:{'Content-Type':'application/json','User-Agent':'TCL-Engineering-Platform/0.642.0','X-TCL-Event':payload.event,'X-TCL-Delivery':payload.delivery,'X-TCL-Timestamp':ts,'X-TCL-Signature':sig},body});
+   try{const r=await fetchFn(w.url,{method:'POST',redirect:'manual',signal:ac.signal,headers:{'Content-Type':'application/json','User-Agent':'TCL-Engineering-Platform/0.654.0','X-TCL-Event':payload.event,'X-TCL-Delivery':payload.delivery,'X-TCL-Timestamp':ts,'X-TCL-Signature':sig},body});
     status=r.status;try{await r.arrayBuffer()}catch{}if(status>=200&&status<300){err=null;break}err='HTTP '+status}
    catch(e){err=e.name==='AbortError'?'timed out':String(e.message).slice(0,80)}finally{clearTimeout(t)}
    if(attempt<3)await sleep(1000*attempt*attempt);

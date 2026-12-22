@@ -8,13 +8,17 @@
  function appKind(status){return status==='live'?'PASS':status==='failed'?'FAIL':status==='building'?'RUN':'WARN';}
 
  function show(id,on){const e=$(id);if(e)e.hidden=!on;}
- function showLogin(msg){show('portalAuthed',false);show('portalChpw',false);show('portalLogin',true);if(msg!=null)$('loginMsg').textContent=msg;}
- function showChpw(){show('portalAuthed',false);show('portalLogin',false);show('portalChpw',true);}
+ const VIEWS=['portalLanding','portalSignup','portalLogin','portalChpw','portalAuthed'];
+ function only(id){for(const v of VIEWS)show(v,v===id);}
+ function showLanding(){only('portalLanding');}
+ function showSignup(){only('portalSignup');}
+ function showLogin(msg){only('portalLogin');if(msg!=null)$('loginMsg').textContent=msg;}
+ function showChpw(){only('portalChpw');}
  async function boot(){
   let data;
   try{data=await get('/api/portal');}
-  catch(e){ if(e&&e.code===401){showLogin('');return;} $('portalMsg').textContent='Could not load your workspace. Please sign in again.'; return; }
-  show('portalLogin',false);show('portalChpw',false);show('portalAuthed',true);
+  catch(e){ if(e&&e.code===401){showLanding();return;} $('portalMsg').textContent='Could not load your workspace. Please sign in again.'; return; }
+  only('portalAuthed');
   $('portalOrg').textContent=(data.displayName?data.displayName+' · ':'')+((data.org&&data.org.name)||'');
   const box=$('portalApps');box.replaceChildren();
   if(!data.apps||!data.apps.length){ $('portalMsg').textContent='No applications are shared with your workspace yet.'; }
@@ -112,7 +116,20 @@
    catch{$('reqMsg').textContent='Could not submit right now.';}});
  }
 
- const out=$('portalSignout');if(out)out.addEventListener('click',async()=>{try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'}});}catch{} $('loginUser').value='';$('loginPass').value='';showLogin('Signed out.');});
+ const out=$('portalSignout');if(out)out.addEventListener('click',async()=>{try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'}});}catch{} $('loginUser').value='';$('loginPass').value='';showLanding();});
+ // ---- v0.654 landing + self-service signup ----
+ $('landingSignup')&&$('landingSignup').addEventListener('click',()=>{$('suMsg').textContent='';showSignup();});
+ $('landingSignin')&&$('landingSignin').addEventListener('click',()=>showLogin(''));
+ $('suBack')&&$('suBack').addEventListener('click',()=>showLanding());
+ $('portalSignupForm')&&$('portalSignupForm').addEventListener('submit',async e=>{e.preventDefault();
+  const name=$('suName').value.trim(),workspace=$('suWorkspace').value.trim(),username=$('suUser').value.trim(),email=$('suEmail').value.trim(),password=$('suPass').value;
+  $('suMsg').textContent='Creating…';
+  try{const r=await fetch('/api/portal/signup',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({name,workspace,username,email,password})});
+   const j=await r.json().catch(()=>({}));
+   if(!r.ok){$('suMsg').textContent=j.error||'Could not create the account.';return;}
+   for(const id of ['suName','suWorkspace','suUser','suEmail','suPass'])$(id).value='';
+   $('suMsg').textContent='Account created for "'+(j.username||username)+'". We\u2019ll activate it shortly — you can sign in once it\u2019s approved.';
+  }catch{$('suMsg').textContent='Could not sign up right now.';}});
  wireForm();
  wireActions();
  wireTeam();

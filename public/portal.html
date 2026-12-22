@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="tcl-ui-version" content="0.642.0">
+<meta name="tcl-ui-version" content="0.654.0">
 <title>TCL · Client Portal</title>
 <link rel="stylesheet" href="/styles.css">
 <script src="/portal.js" defer></script>
@@ -12,6 +12,22 @@
     <div class="portal-mark">T</div>
     <div><h1>Client Portal</h1><p class="portal-sub">Your workspace</p></div>
   </header>
+  <section id="portalLanding" class="portal-requests" hidden>
+    <h2 class="portal-h2">Protect your site from attacks</h2>
+    <p class="tcl-small-note">The Thueman Coke Limited security portal. On a paid plan you can scan your website's security posture — TLS and the protective headers that keep attackers out — and scan your source code for vulnerabilities, each with a clear fix list. Sign up to get started and we'll activate your account.</p>
+    <div class="portal-form-row"><button id="landingSignup" type="button" class="btn primary">Sign up</button><button id="landingSignin" type="button" class="btn ghost">I already have an account</button></div>
+  </section>
+  <section id="portalSignup" class="portal-requests" hidden>
+    <h2 class="portal-h2">Create your account</h2>
+    <form id="portalSignupForm" class="portal-form">
+      <input id="suName" type="text" autocomplete="name" placeholder="Your name">
+      <input id="suWorkspace" type="text" autocomplete="organization" placeholder="Company / workspace name">
+      <input id="suUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Choose a username">
+      <input id="suEmail" type="email" autocomplete="email" placeholder="Email (optional, so we can reach you)">
+      <input id="suPass" type="password" autocomplete="new-password" placeholder="Choose a password (at least 12 characters)">
+      <div class="portal-form-row"><button id="suSubmit" type="submit" class="btn primary">Create account</button><button id="suBack" type="button" class="btn ghost">Back</button><span id="suMsg" class="tcl-small-note" aria-live="polite"></span></div>
+    </form>
+  </section>
   <section id="portalLogin" class="portal-requests" hidden>
     <h2 class="portal-h2">Sign in</h2>
     <form id="portalLoginForm" class="portal-form">

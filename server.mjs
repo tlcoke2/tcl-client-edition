@@ -49,6 +49,7 @@ import {validateTeamInvite,memberView,canManage} from './src/phase559-client-tea
 import {buildSnapshot,validateSnapshot,ingestAuthOk,portalFromSnapshot,renderSnapshotReportHtml,createSnapshotStore,publishSnapshot} from './src/phase583-publish.mjs';
 import {openClientActions,validateActionRequest,buildActionRequest,ACTION_TYPES} from './src/phase595-client-actions.mjs';
 import {runSiteScan,runCodeScan,scanEntitled} from './src/phase607-client-scan.mjs';
+import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
 import { canonicalDir, enforceTrustedRoot, isProject, projectMeta, discoverProjects, buildPlan, inventoryLocalProject, redact, makeCommand, RUN_MODES, syntheticTestEnv, dashboardAssetContract, servedAssetName } from './src/core.mjs';
@@ -458,6 +459,9 @@ const SCAN_ENTITLE=path.join(PRIVATE,'scan-entitlements.json');
 const readScanEntitlements=()=>{try{const o=JSON.parse(fs.readFileSync(SCAN_ENTITLE,'utf8'));return o&&typeof o==='object'?o:{}}catch{return {}}};
 const writeScanEntitlements=o=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(SCAN_ENTITLE,JSON.stringify(o,null,2));};
 const scanResolver=async host=>{const r=await dns.promises.lookup(host,{all:true});return r.map(x=>({address:x.address}));};
+const signups=openSignups({dir:path.join(PRIVATE,'client-signups')}); // v0.654: self-service signups
+const signupThrottle=new Map(); // per-remote signup rate limit
+const signupAllowed=ip=>{const n=Date.now(),w=signupThrottle.get(ip)||[];const recent=w.filter(t=>n-t<3600000);if(recent.length>=5)return false;recent.push(n);signupThrottle.set(ip,recent);return true;};
 const scanThrottle=new Map(); // per-org simple rate limit for scans
 const scanAllowed=org=>{const n=Date.now(),w=scanThrottle.get(org)||[];const recent=w.filter(t=>n-t<60000);if(recent.length>=6)return false;recent.push(n);scanThrottle.set(org,recent);return true;};
 const PUBLISH_CFG=path.join(PRIVATE,'publish-config.json'),PUBLISH_STATUS=path.join(PRIVATE,'publish-status.json');
@@ -695,8 +699,38 @@ async function handlerInner(req,res){
       // v0.618: apply the owner's action decisions arriving in this publish, and return this org's queued actions.
       let appliedDecisions=0;
       if(Array.isArray(body.actionDecisions))appliedDecisions=clientActions.applyDecisions(body.actionDecisions).applied;
+      // v0.654: apply the owner's signup activation/rejection decisions — enable (or leave disabled) the account.
+      if(Array.isArray(body.signupDecisions))for(const d of body.signupDecisions){
+        if(!d||!d.id)continue;const rec=signups.byId(d.id)||signups.byUsername(d.username);const uname=(rec&&rec.username)||d.username;
+        const u=uname?identity.list().find(x=>x.username===String(uname).toLowerCase()):null;
+        if(d.status==='activated'){
+          if(u){try{identity.updateUser(u.id,{disabled:false},{actorRole:'owner',actorId:'system-activate'})}catch{}}
+          if(d.scan){const org=(rec&&rec.orgId)||d.orgId;const snap=snapshotStore.get(org);if(snap){snap.scanEnabled=true;snapshotStore.put(snap);}}
+          signups.applyDecisionStatus(d.id,'activated');
+        }else if(d.status==='rejected'){
+          if(u){try{identity.updateUser(u.id,{disabled:true},{actorRole:'owner',actorId:'system-reject'})}catch{}}
+          signups.applyDecisionStatus(d.id,'rejected');
+        }
+      }
       try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length,decisions:appliedDecisions})}catch{}
-      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId)}});
+      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll()}});
+    }
+    // v0.654: public self-service signup — creates a PENDING (disabled) client account + workspace; owner activates later.
+    if(pathname==='/api/portal/signup'&&req.method==='POST'){
+      const ip=(req.socket&&req.socket.remoteAddress)||'?';
+      if(!signupAllowed(ip))return reply(res,429,{error:'Too many signups from here just now. Please try again later.'});
+      const b=await bodyJson(req,4000);
+      let minLen=12;try{minLen=identity.policies().passwordMinLength||12}catch{}
+      const vs=validateSignup(b,{passwordMinLength:minLen});
+      if(!vs.ok)return reply(res,400,{error:'Please provide '+vs.problems.join(', ')+'.'});
+      if(identity.list().some(u=>u.username===vs.username)||signups.byUsername(vs.username))return reply(res,409,{error:'That username is taken — please choose another.'});
+      let user;try{const out=identity.createUser({username:vs.username,displayName:vs.name,role:'client',orgId:vs.orgId,password:b.password},{actorRole:'owner'});user=out.user;}
+      catch(e){return reply(res,400,{error:String(e&&e.message||'Could not create the account.').slice(0,200)});}
+      try{identity.updateUser(user.id,{disabled:true},{actorRole:'owner',actorId:'system-signup'})}catch{}
+      try{snapshotStore.put({v:1,orgId:vs.orgId,org:{id:vs.orgId,name:vs.workspace||vs.orgId},apps:[],appCount:0,requests:[],members:[{username:vs.username,displayName:vs.name}],scanEnabled:false,generatedAt:new Date().toISOString()})}catch{}
+      signups.create(buildSignup({name:vs.name,username:vs.username,orgId:vs.orgId,workspace:vs.workspace,email:vs.email}));
+      try{audit.record('portal.signup',{org:vs.orgId,username:vs.username})}catch{}
+      return reply(res,200,{ok:true,pending:true,username:vs.username});
     }
     if(req.method==='GET'&&/^\/fullstack-preview\/[a-f0-9]{24}$/.test(pathname)){
       if(!session(req))return reply(res,401,{error:'Not authorised.'});
@@ -847,19 +881,33 @@ async function handlerInner(req,res){
         const targets=b.orgId?orgs.filter(o=>o.id===String(b.orgId)):orgs;
         if(!targets.length)return reply(res,400,{error:'No client workspace to publish.'});
         const decisions=clientActions.decisionsToSync(); // v0.618: carry the owner's approvals/rejections up (idempotent)
+        const signupDecisions=signups.decisionsToSync(); // v0.654: carry signup activations/rejections up
         const ent=readScanEntitlements(); // v0.642: per-workspace scanning entitlement
-        const results=[];let pulled=0;
+        const results=[];let pulled=0,pulledSignups=0;
         for(const org of targets){
           const members=identity.list().filter(u=>u.role==='client'&&(u.orgId||'default')===org.id&&!u.disabled).map(u=>({username:u.username,displayName:u.displayName}));
           const requests=clientRequests.listForOrg(org.id);
           const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members,scanEnabled:!!ent[org.id]});
-          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
-          if(r.ok&&r.inbox&&Array.isArray(r.inbox.actions))pulled+=clientActions.mergeInbox(r.inbox.actions).added; // pull queued client actions into the local approval queue
+          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions,signupDecisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
+          if(r.ok&&r.inbox){
+            if(Array.isArray(r.inbox.actions))pulled+=clientActions.mergeInbox(r.inbox.actions).added; // pull queued client actions
+            if(Array.isArray(r.inbox.signups))pulledSignups+=signups.mergeInbox(r.inbox.signups).added; // pull new customer signups
+          }
           results.push({orgId:org.id,name:org.name,ok:r.ok,status:r.status,apps:snap.appCount,provisioned:r.provisioned||[],error:r.error||null});
         }
-        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled};writePublishStatus(status);
-        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled})}catch{}
+        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled,pulledSignups};writePublishStatus(status);
+        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled,pulledSignups})}catch{}
         return reply(res,200,status);}
+      // v0.654: owner reviews self-service signups (pulled in on publish) and activates or rejects them.
+      if(pathname==='/api/admin/signups'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
+        return reply(res,200,{signups:signups.listAll(),counts:signups.counts()});}
+      if(pathname==='/api/admin/signups/decision'&&req.method==='POST'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const b=await bodyJson(req,2000);const decision=String(b.decision||'');const map={activate:'activated',reject:'rejected'};
+        if(!map[decision])return reply(res,400,{error:'Decision must be activate or reject.'});
+        const out=signups.setStatus(String(b.id||''),map[decision],{by:ctx.user.username,scan:!!b.scan});
+        if(out.error)return reply(res,404,{error:out.error});
+        try{audit.record('signup.decided',{id:b.id,decision:map[decision],scan:!!b.scan})}catch{}
+        return reply(res,200,{ok:true,signup:out.signup,note:'Publish to apply this on the client portal.'});}
       // v0.642: owner sets which client workspaces have the security-scanning plan feature (synced on publish).
       if(pathname==='/api/admin/scan-entitlements'&&req.method==='GET'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
         return reply(res,200,{entitlements:readScanEntitlements()});}
