@@ -27,6 +27,17 @@
     <ul id="reqList" class="portal-apps"></ul>
   </section>
   <section class="portal-requests">
+    <h2 class="portal-h2">Request an action</h2>
+    <p class="tcl-small-note">Ask us to restart, rebuild or redeploy one of your apps. Every request is queued for approval — nothing runs until we approve it.</p>
+    <form id="portalActForm" class="portal-form">
+      <select id="actApp"><option value="">Choose an app…</option></select>
+      <select id="actType"><option value="restart">Restart</option><option value="rebuild">Rebuild</option><option value="redeploy">Redeploy</option></select>
+      <textarea id="actNote" maxlength="500" rows="2" placeholder="Anything we should know? (optional)"></textarea>
+      <div class="portal-form-row"><button id="actSubmit" type="submit" class="btn primary">Request action</button><span id="actMsg" class="tcl-small-note"></span></div>
+    </form>
+    <ul id="actList" class="portal-apps"></ul>
+  </section>
+  <section class="portal-requests">
     <h2 class="portal-h2">Team</h2>
     <p class="tcl-small-note">Invite people to your workspace. Each gets a one-time password (shown once) to sign in with.</p>
     <form id="portalTeamForm" class="portal-form">

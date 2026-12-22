@@ -30,8 +30,34 @@
   }
   if(data.reportAvailable){const b=$('portalReport');b.hidden=false;b.addEventListener('click',()=>{window.location.href='/api/portal/report';});}
   const sel=$('reqApp');if(sel&&data.apps)for(const a of data.apps){const o=document.createElement('option');o.value=a.title;o.textContent=a.title;sel.appendChild(o);}
+  const asel=$('actApp');if(asel&&data.apps)for(const a of data.apps){const o=document.createElement('option');o.value=a.title;o.textContent=a.title;asel.appendChild(o);}
   await loadRequests();
+  await loadActions();
   await loadTeam();
+ }
+ function actKind(s){return s==='approved'||s==='done'?'PASS':s==='rejected'?'FAIL':'WARN';}
+ function renderActions(list){
+  const ul=$('actList');if(!ul)return;ul.replaceChildren();
+  for(const r of list){const li=document.createElement('li');
+   li.appendChild(chip(r.status,actKind(r.status)));
+   const t=document.createElement('strong');t.textContent=' '+r.action+' — '+r.appTitle;li.appendChild(t);
+   const s=document.createElement('span');s.className='tcl-small-note';
+   s.textContent=' '+new Date(r.createdAt).toLocaleDateString();li.appendChild(s);
+   ul.appendChild(li);}
+ }
+ async function loadActions(){try{renderActions((await get('/api/portal/actions')).actions||[]);}catch{}}
+ function wireActions(){
+  const form=$('portalActForm');if(!form)return;
+  form.addEventListener('submit',async e=>{e.preventDefault();
+   const appTitle=$('actApp').value,action=$('actType').value,note=$('actNote').value||undefined;
+   if(!appTitle){$('actMsg').textContent='Pick an app first.';return;}
+   $('actMsg').textContent='Requesting…';
+   try{const r=await fetch('/api/portal/actions',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({appTitle,action,note})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){$('actMsg').textContent=j.error||'Could not request.';return;}
+    $('actMsg').textContent='Requested — queued for approval.';$('actNote').value='';
+    await loadActions();}
+   catch{$('actMsg').textContent='Could not request right now.';}});
  }
  function renderTeam(list){
   const ul=$('teamList');if(!ul)return;ul.replaceChildren();
@@ -85,6 +111,7 @@
 
  const out=$('portalSignout');if(out)out.addEventListener('click',async()=>{try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'}});}catch{} location.href='/';});
  wireForm();
+ wireActions();
  wireTeam();
  boot();
 })();

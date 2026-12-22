@@ -59,6 +59,7 @@ const RULES=[
  // v0.534: client portal (read-only); the handler scopes every response to the caller's own orgId.
  [/^\/api\/portal(?:\/.*)?$/,'GET','portal.view'],
  [/^\/api\/portal\/requests$/,'POST','portal.request'],
+ [/^\/api\/portal\/actions$/,'POST','portal.request'], // v0.618: client requests a gated action
  [/^\/api\/portal\/team\/(?:invite|remove)$/,'POST','portal.team'],
  [/^\/api\/admin\/client-requests\/status$/,'POST','admin.view'],
  // administration

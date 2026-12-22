@@ -47,6 +47,7 @@ import {hostedConfig,hostAllowed,originAllowedHosted} from './src/phase571-hoste
 import {openClientRequests,validateRequest,buildRequest,clientView} from './src/phase547-client-requests.mjs';
 import {validateTeamInvite,memberView,canManage} from './src/phase559-client-team.mjs';
 import {buildSnapshot,validateSnapshot,ingestAuthOk,portalFromSnapshot,renderSnapshotReportHtml,createSnapshotStore,publishSnapshot} from './src/phase583-publish.mjs';
+import {openClientActions,validateActionRequest,buildActionRequest,ACTION_TYPES} from './src/phase595-client-actions.mjs';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
 import { canonicalDir, enforceTrustedRoot, isProject, projectMeta, discoverProjects, buildPlan, inventoryLocalProject, redact, makeCommand, RUN_MODES, syntheticTestEnv, dashboardAssetContract, servedAssetName } from './src/core.mjs';
 import { auditTecProject } from './src/tec-audit.mjs';
@@ -449,6 +450,7 @@ const clientRequests=openClientRequests({dir:path.join(PRIVATE,'client-requests'
 securityMonitor.schedule();setTimeout(()=>{securityMonitor.tick().catch(()=>{})},8000).unref?.();
 // v0.606: publish/sync — hosted snapshot store + the owner's local publish config/status (secrets in .private).
 const snapshotStore=createSnapshotStore(path.join(PRIVATE,'snapshots'));
+const clientActions=openClientActions({dir:path.join(PRIVATE,'client-actions')}); // v0.618: self-service gated actions
 const PUBLISH_CFG=path.join(PRIVATE,'publish-config.json'),PUBLISH_STATUS=path.join(PRIVATE,'publish-status.json');
 const readPublishConfig=()=>{try{return JSON.parse(fs.readFileSync(PUBLISH_CFG,'utf8'))}catch{return {}}};
 const writePublishConfig=c=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(PUBLISH_CFG,JSON.stringify(c));};
@@ -671,7 +673,8 @@ async function handlerInner(req,res){
       const token=process.env.TCL_INGEST_TOKEN||'';
       if(!token)return reply(res,503,{error:'This endpoint is not configured to receive published snapshots.'});
       if(!ingestAuthOk(req.headers,token))return reply(res,401,{error:'Invalid ingest token.'});
-      const v=validateSnapshot(await bodyJson(req,2_000_000));
+      const body=await bodyJson(req,2_000_000);
+      const v=validateSnapshot(body);
       if(!v.ok)return reply(res,400,{error:'Please provide '+v.problems.join(' and ')+'.'});
       snapshotStore.put(v.snapshot);
       const provisioned=[];const existing=new Set(identity.list().map(u=>u.username));
@@ -680,8 +683,11 @@ async function handlerInner(req,res){
         try{const out=identity.createUser({username:m.username,displayName:m.displayName,role:'client',orgId:v.snapshot.orgId},{actorRole:'owner'});
           provisioned.push({username:out.user.username,temporaryPassword:out.temporaryPassword});existing.add(m.username);}catch{}
       }
-      try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length})}catch{}
-      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned});
+      // v0.618: apply the owner's action decisions arriving in this publish, and return this org's queued actions.
+      let appliedDecisions=0;
+      if(Array.isArray(body.actionDecisions))appliedDecisions=clientActions.applyDecisions(body.actionDecisions).applied;
+      try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length,decisions:appliedDecisions})}catch{}
+      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId)}});
     }
     if(req.method==='GET'&&/^\/fullstack-preview\/[a-f0-9]{24}$/.test(pathname)){
       if(!session(req))return reply(res,401,{error:'Not authorised.'});
@@ -769,6 +775,20 @@ async function handlerInner(req,res){
         const rec=buildRequest({orgId:(ctx.user&&ctx.user.orgId)||'default',user:ctx.user,subject:v.subject,body:v.body,appTitle:b.appTitle});
         clientRequests.create(rec);try{audit.record('portal.request_created',{org:rec.orgId,id:rec.id})}catch{}
         return reply(res,200,{ok:true,request:clientView(rec)});}
+      // v0.618: self-service gated actions — a client requests an action on their own app; it only ever queues.
+      if(pathname==='/api/portal/actions'&&req.method==='GET'){
+        return reply(res,200,{actions:clientActions.listForOrg((ctx.user&&ctx.user.orgId)||'default'),types:ACTION_TYPES});}
+      if(pathname==='/api/portal/actions'&&req.method==='POST'){
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        const b=await bodyJson(req,2000);const v=validateActionRequest(b);
+        if(!v.ok)return reply(res,400,{error:'Please provide '+v.problems.join(' and ')+'.'});
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        // the app must belong to the caller's own published workspace
+        const snap=snapshotStore.get(orgId);const apps=(snap&&snap.apps)||[];
+        if(apps.length&&!apps.some(a=>a.title===v.appTitle))return reply(res,400,{error:'That app is not in your workspace.'});
+        const rec=buildActionRequest({orgId,user:ctx.user,appId:(apps.find(a=>a.title===v.appTitle)||{}).id||null,appTitle:v.appTitle,action:v.action,note:v.note});
+        clientActions.create(rec);try{audit.record('portal.action_requested',{org:orgId,id:rec.id,action:rec.action})}catch{}
+        return reply(res,200,{ok:true,action:{id:rec.id,appTitle:rec.appTitle,action:rec.action,note:rec.note,status:rec.status,createdAt:rec.createdAt,updatedAt:rec.updatedAt}});}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         const snap=snapshotStore.get(orgId); // v0.606: hosted renders the report from the published snapshot
@@ -797,17 +817,30 @@ async function handlerInner(req,res){
         const b=await bodyJson(req,2000);const orgs=commercial.orgs();const projects=pipeProxy.list();const health=await platformHealth().catch(()=>null);
         const targets=b.orgId?orgs.filter(o=>o.id===String(b.orgId)):orgs;
         if(!targets.length)return reply(res,400,{error:'No client workspace to publish.'});
-        const results=[];
+        const decisions=clientActions.decisionsToSync(); // v0.618: carry the owner's approvals/rejections up (idempotent)
+        const results=[];let pulled=0;
         for(const org of targets){
           const members=identity.list().filter(u=>u.role==='client'&&(u.orgId||'default')===org.id&&!u.disabled).map(u=>({username:u.username,displayName:u.displayName}));
           const requests=clientRequests.listForOrg(org.id);
           const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members});
-          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[]};}
+          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
+          if(r.ok&&r.inbox&&Array.isArray(r.inbox.actions))pulled+=clientActions.mergeInbox(r.inbox.actions).added; // pull queued client actions into the local approval queue
           results.push({orgId:org.id,name:org.name,ok:r.ok,status:r.status,apps:snap.appCount,provisioned:r.provisioned||[],error:r.error||null});
         }
-        const status={at:new Date().toISOString(),by:ctx.user.username,results};writePublishStatus(status);
-        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length})}catch{}
+        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled};writePublishStatus(status);
+        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled})}catch{}
         return reply(res,200,status);}
+      // v0.618: owner approval queue for client-requested gated actions (populated by publish pulls).
+      if(pathname==='/api/admin/client-actions'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
+        return reply(res,200,{actions:clientActions.listAll(),counts:clientActions.counts()});}
+      if(pathname==='/api/admin/client-actions/decision'&&req.method==='POST'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const b=await bodyJson(req,2000);const decision=String(b.decision||'');
+        const map={approve:'approved',reject:'rejected',done:'done'};
+        if(!map[decision])return reply(res,400,{error:'Decision must be approve, reject or done.'});
+        const out=clientActions.setStatus(String(b.id||''),map[decision],{by:ctx.user.username});
+        if(out.error)return reply(res,404,{error:out.error});
+        try{audit.record('client_action.decided',{id:b.id,decision:map[decision]})}catch{}
+        return reply(res,200,{ok:true,action:out.action,note:'The decision syncs to the client on your next publish.'});}
       // v0.390: local "Ask the platform" assistant (owner/admin; grounded in the platform's own data).
       if(pathname==='/api/admin/assistant/context'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
        const snap=await assistantSnapshot(ctx);

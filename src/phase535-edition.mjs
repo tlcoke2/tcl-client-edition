@@ -15,6 +15,7 @@ const CLIENT_ALLOW=new Set([
  '/api/login', '/api/me', '/api/system', '/api/portal', '/api/portal/report',
  '/api/auth/logout', '/api/auth/step-up',
  '/api/ingest', // v0.606: hosted receives published snapshots (Bearer-token authed, not a session)
+ '/api/portal/actions', // v0.618: client requests a gated action on their own app
 ]);
 
 export function editionOf({env={},settings={}}={}){
