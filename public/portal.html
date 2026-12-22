@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="tcl-ui-version" content="0.534.0">
+<meta name="tcl-ui-version" content="0.630.0">
 <title>TCL · Client Portal</title>
 <link rel="stylesheet" href="/styles.css">
 <script src="/portal.js" defer></script>
@@ -12,6 +12,24 @@
     <div class="portal-mark">T</div>
     <div><h1>Client Portal</h1><p class="portal-sub">Your workspace</p></div>
   </header>
+  <section id="portalLogin" class="portal-requests" hidden>
+    <h2 class="portal-h2">Sign in</h2>
+    <form id="portalLoginForm" class="portal-form">
+      <input id="loginUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username">
+      <input id="loginPass" type="password" autocomplete="current-password" placeholder="Password">
+      <div class="portal-form-row"><button id="loginSubmit" type="submit" class="btn primary">Sign in</button><span id="loginMsg" class="tcl-small-note" aria-live="polite"></span></div>
+    </form>
+  </section>
+  <section id="portalChpw" class="portal-requests" hidden>
+    <h2 class="portal-h2">Set a new password</h2>
+    <p class="tcl-small-note">You signed in with a one-time password. Choose a new password to continue.</p>
+    <form id="portalChpwForm" class="portal-form">
+      <input id="chpwNew" type="password" autocomplete="new-password" placeholder="New password">
+      <input id="chpwConfirm" type="password" autocomplete="new-password" placeholder="Confirm new password">
+      <div class="portal-form-row"><button id="chpwSubmit" type="submit" class="btn primary">Save password</button><span id="chpwMsg" class="tcl-small-note" aria-live="polite"></span></div>
+    </form>
+  </section>
+  <div id="portalAuthed" hidden>
   <p id="portalOrg"></p>
   <section id="portalMsg" class="tcl-small-note" aria-live="polite"></section>
   <section id="portalApps" aria-live="polite"></section>
@@ -51,5 +69,6 @@
     <button id="portalReport" type="button" class="btn primary" hidden>Download my workspace report</button>
     <button id="portalSignout" type="button" class="btn ghost">Sign out</button>
   </footer>
+  </div>
 </main>
 </body></html>

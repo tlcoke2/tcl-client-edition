@@ -44,7 +44,7 @@ export const PERMISSIONS=Object.freeze({
  'security.shield':['owner','admin'],
  'app.backups':['owner'],
  'assistant.ask':['owner','admin'],
- 'self':['owner','admin','approver','engineer','viewer']
+ 'self':['owner','admin','approver','engineer','viewer','client'] // v0.630: clients manage their own account (change password, sign out)
 });
 export const can=(role,perm)=>!!PERMISSIONS[perm]?.includes(role);
 export const permissionsFor=role=>Object.keys(PERMISSIONS).filter(p=>can(role,p));

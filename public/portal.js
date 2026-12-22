@@ -7,12 +7,14 @@
  function chip(text,kind){const s=document.createElement('span');s.className='ship-gate-status';s.setAttribute('data-status',kind||'');s.textContent=text;return s;}
  function appKind(status){return status==='live'?'PASS':status==='failed'?'FAIL':status==='building'?'RUN':'WARN';}
 
+ function show(id,on){const e=$(id);if(e)e.hidden=!on;}
+ function showLogin(msg){show('portalAuthed',false);show('portalChpw',false);show('portalLogin',true);if(msg!=null)$('loginMsg').textContent=msg;}
+ function showChpw(){show('portalAuthed',false);show('portalLogin',false);show('portalChpw',true);}
  async function boot(){
-  const m=location.hash.match(/access=([A-Za-z0-9._-]+)/);
-  if(m){await login(m[1]);history.replaceState(null,'',location.pathname);}
   let data;
   try{data=await get('/api/portal');}
-  catch(e){ if(e&&e.code===401){location.href='/';return;} $('portalMsg').textContent='Could not load your workspace. Please sign in again.'; return; }
+  catch(e){ if(e&&e.code===401){showLogin('');return;} $('portalMsg').textContent='Could not load your workspace. Please sign in again.'; return; }
+  show('portalLogin',false);show('portalChpw',false);show('portalAuthed',true);
   $('portalOrg').textContent=(data.displayName?data.displayName+' · ':'')+((data.org&&data.org.name)||'');
   const box=$('portalApps');box.replaceChildren();
   if(!data.apps||!data.apps.length){ $('portalMsg').textContent='No applications are shared with your workspace yet.'; }
@@ -109,9 +111,33 @@
    catch{$('reqMsg').textContent='Could not submit right now.';}});
  }
 
- const out=$('portalSignout');if(out)out.addEventListener('click',async()=>{try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'}});}catch{} location.href='/';});
+ const out=$('portalSignout');if(out)out.addEventListener('click',async()=>{try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'}});}catch{} $('loginUser').value='';$('loginPass').value='';showLogin('Signed out.');});
  wireForm();
  wireActions();
  wireTeam();
- boot();
+ // ---- sign-in + first-time password change (hosted portal has no owner console) ----
+ let currentPass='';
+ $('portalLoginForm')&&$('portalLoginForm').addEventListener('submit',async e=>{e.preventDefault();
+  const username=$('loginUser').value.trim(),password=$('loginPass').value;
+  if(!username||!password){$('loginMsg').textContent='Enter your username and password.';return;}
+  $('loginMsg').textContent='Signing in…';
+  try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({username,password})});
+   const j=await r.json().catch(()=>({}));
+   if(!r.ok){$('loginMsg').textContent=j.error||'Sign-in failed.';return;}
+   currentPass=password;
+   if(j.restricted==='password'){$('chpwMsg').textContent='';showChpw();return;}
+   if(j.restricted==='mfa'){$('loginMsg').textContent='This account needs multi-factor set-up, which the portal does not support yet.';return;}
+   $('loginPass').value='';$('loginMsg').textContent='';await boot();
+  }catch{$('loginMsg').textContent='Could not sign in right now.';}});
+ $('portalChpwForm')&&$('portalChpwForm').addEventListener('submit',async e=>{e.preventDefault();
+  const next=$('chpwNew').value,confirm=$('chpwConfirm').value;
+  if(next!==confirm){$('chpwMsg').textContent='The two passwords do not match.';return;}
+  $('chpwMsg').textContent='Saving…';
+  try{const r=await fetch('/api/me/password',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({current:currentPass,next})});
+   const j=await r.json().catch(()=>({}));
+   if(!r.ok){$('chpwMsg').textContent=j.error||'Could not set your password.';return;}
+   currentPass='';$('chpwNew').value='';$('chpwConfirm').value='';$('loginPass').value='';await boot();
+  }catch{$('chpwMsg').textContent='Could not save right now.';}});
+ // start: honor an owner access token in the URL, then load (shows sign-in if not authenticated)
+ (async()=>{const m=location.hash.match(/access=([A-Za-z0-9._-]+)/);if(m){await login(m[1]);history.replaceState(null,'',location.pathname);}await boot();})();
 })();
