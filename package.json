@@ -1,6 +1,6 @@
 {
   "name": "tcl-local-devops-workbench",
-  "version": "0.594.0",
+  "version": "0.606.0",
   "private": true,
   "description": "TCL local AI Engineering: security engineering \u2014 SAST, access-control and supply-chain analysis, CycloneDX SBOM, sandboxed attack simulation, detection and incidents, verified backups, isolation posture and Ed25519-signed release evidence; verified app builder \u2014 platform authentication and roles, browser end-to-end flows, responsive, accessibility and performance testing, quality scorecards, plus the autonomous build engine (router, architecture, vetted dependencies, real-service tests, test-locked repair, previews, release candidates and local deployment)",
   "type": "module",

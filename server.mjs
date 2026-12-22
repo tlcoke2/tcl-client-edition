@@ -46,6 +46,7 @@ import {editionOf,clientEditionAllows} from './src/phase535-edition.mjs';
 import {hostedConfig,hostAllowed,originAllowedHosted} from './src/phase571-hosted.mjs';
 import {openClientRequests,validateRequest,buildRequest,clientView} from './src/phase547-client-requests.mjs';
 import {validateTeamInvite,memberView,canManage} from './src/phase559-client-team.mjs';
+import {buildSnapshot,validateSnapshot,ingestAuthOk,portalFromSnapshot,renderSnapshotReportHtml,createSnapshotStore,publishSnapshot} from './src/phase583-publish.mjs';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
 import { canonicalDir, enforceTrustedRoot, isProject, projectMeta, discoverProjects, buildPlan, inventoryLocalProject, redact, makeCommand, RUN_MODES, syntheticTestEnv, dashboardAssetContract, servedAssetName } from './src/core.mjs';
 import { auditTecProject } from './src/tec-audit.mjs';
@@ -446,6 +447,13 @@ cleanup.schedule();
 const securityMonitor=openSecurityMonitor({privateDir:PRIVATE,health:()=>platformHealth(),audit:(e,d)=>audit.record(e,d)});
 const clientRequests=openClientRequests({dir:path.join(PRIVATE,'client-requests')}); // v0.570: client change-requests / issues
 securityMonitor.schedule();setTimeout(()=>{securityMonitor.tick().catch(()=>{})},8000).unref?.();
+// v0.606: publish/sync — hosted snapshot store + the owner's local publish config/status (secrets in .private).
+const snapshotStore=createSnapshotStore(path.join(PRIVATE,'snapshots'));
+const PUBLISH_CFG=path.join(PRIVATE,'publish-config.json'),PUBLISH_STATUS=path.join(PRIVATE,'publish-status.json');
+const readPublishConfig=()=>{try{return JSON.parse(fs.readFileSync(PUBLISH_CFG,'utf8'))}catch{return {}}};
+const writePublishConfig=c=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(PUBLISH_CFG,JSON.stringify(c));};
+const readPublishStatus=()=>{try{return JSON.parse(fs.readFileSync(PUBLISH_STATUS,'utf8'))}catch{return null}};
+const writePublishStatus=s=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(PUBLISH_STATUS,JSON.stringify(s));};
 const repairRoutes=createRepairRoutes({repair,fixpacks,cleanup,coalesce:perfCoalescer,version:APP_VERSION,portRef:()=>PORT,
  bundleInputs:async()=>{const {pipe}=await shipStudio();return {projects:pipe.list().map(x=>pipe.get(x.id)),errors:errorLog.recent(20),ledger:pipe.routerUsage().recent||[]}},
  gateway:{generateJson:async a=>(await shipStudio()).gateway.generateJson(a)},
@@ -646,7 +654,7 @@ async function handlerInner(req,res){
     if(!safeHost(req))return reply(res,403,{error:'Invalid host.'});
     const url=new URL(req.url,`http://${HOST}:${PORT}`),pathname=url.pathname;
     if(req.method==='POST' && !originAllowed(req))return reply(res,403,{error:'Invalid request origin.'});
-    if(req.method==='POST' && pathname!=='/api/login' && req.headers['x-tcl-action']!=='1')return reply(res,403,{error:'Missing local action marker.'});
+    if(req.method==='POST' && pathname!=='/api/login' && pathname!=='/api/ingest' && req.headers['x-tcl-action']!=='1')return reply(res,403,{error:'Missing local action marker.'});
     // v0.546: Client Edition — only the portal surface is reachable; every owner route is refused here,
     // whatever the account's role. The owner console's front-end is also absent from a client package.
     if(EDITION==='client'){
@@ -656,6 +664,25 @@ async function handlerInner(req,res){
       if(!clientEditionAllows(pathname))return reply(res,404,{error:'Not found.'});
     }
     if(pathname==='/api/login'||pathname.startsWith('/api/auth/')){if(await access.handlePublic(req,res,pathname,{reply,bodyJson}))return;}
+    // v0.606: publish/sync ingest — the hosted endpoint receives a client's snapshot from the owner's local
+    // platform. Authenticated by the shared TCL_INGEST_TOKEN (Bearer), not a user session; the snapshot is
+    // re-validated and re-shaped, stored per-org, and client logins are provisioned for that org only.
+    if(pathname==='/api/ingest'&&req.method==='POST'){
+      const token=process.env.TCL_INGEST_TOKEN||'';
+      if(!token)return reply(res,503,{error:'This endpoint is not configured to receive published snapshots.'});
+      if(!ingestAuthOk(req.headers,token))return reply(res,401,{error:'Invalid ingest token.'});
+      const v=validateSnapshot(await bodyJson(req,2_000_000));
+      if(!v.ok)return reply(res,400,{error:'Please provide '+v.problems.join(' and ')+'.'});
+      snapshotStore.put(v.snapshot);
+      const provisioned=[];const existing=new Set(identity.list().map(u=>u.username));
+      for(const m of v.snapshot.members){
+        if(existing.has(m.username))continue;
+        try{const out=identity.createUser({username:m.username,displayName:m.displayName,role:'client',orgId:v.snapshot.orgId},{actorRole:'owner'});
+          provisioned.push({username:out.user.username,temporaryPassword:out.temporaryPassword});existing.add(m.username);}catch{}
+      }
+      try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length})}catch{}
+      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned});
+    }
     if(req.method==='GET'&&/^\/fullstack-preview\/[a-f0-9]{24}$/.test(pathname)){
       if(!session(req))return reply(res,401,{error:'Not authorised.'});
       const id=pathname.split('/').pop();
@@ -711,6 +738,8 @@ async function handlerInner(req,res){
       // v0.330: performance view (owner/admin) and cache clear (owner).
       // v0.534: client portal — read-only, strictly scoped to the caller's OWN orgId (never a query param).
       if(pathname==='/api/portal'&&req.method==='GET'){
+        const snap=snapshotStore.get((ctx.user&&ctx.user.orgId)||'default'); // v0.606: hosted serves the published snapshot
+        if(snap)return reply(res,200,portalFromSnapshot(snap,{user:ctx.user}));
         return reply(res,200,buildClientPortal({user:ctx.user,orgs:commercial.orgs(),projects:pipeProxy.list(),health:await platformHealth().catch(()=>null)}));}
       // v0.582: client team management — a client manages client users in their OWN workspace only (role/org forced server-side).
       if(pathname==='/api/portal/team'&&req.method==='GET'){
@@ -741,7 +770,11 @@ async function handlerInner(req,res){
         clientRequests.create(rec);try{audit.record('portal.request_created',{org:rec.orgId,id:rec.id})}catch{}
         return reply(res,200,{ok:true,request:clientView(rec)});}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
-        const orgId=(ctx.user&&ctx.user.orgId)||'default';const v=await workspacesView();const w=v.workspaces.find(x=>x.id===orgId);
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        const snap=snapshotStore.get(orgId); // v0.606: hosted renders the report from the published snapshot
+        if(snap){try{audit.record('portal.report_downloaded',{org:orgId,hosted:true})}catch{}
+          res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Disposition':'attachment; filename="workspace-report.html"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(renderSnapshotReportHtml(snap));}
+        const v=await workspacesView();const w=v.workspaces.find(x=>x.id===orgId);
         if(!w)return reply(res,404,{error:'No workspace report is available for your account yet.'});
         const html=renderWorkspaceReportHtml(w,{generatedAt:v.generatedAt,platformVersion:APP_VERSION});
         try{audit.record('portal.report_downloaded',{org:orgId})}catch{}
@@ -750,6 +783,31 @@ async function handlerInner(req,res){
       if(pathname==='/api/admin/performance/clear-caches'&&req.method==='POST'){if(ctx.user.role!=='owner')return reply(res,403,{error:'Only the owner can clear caches.'});const n=perfCoalescer.clear();try{audit.record('perf.caches_cleared',{entries:n})}catch{}return reply(res,200,{cleared:n});}
       if(pathname==='/api/admin/platform-health'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});return reply(res,200,await platformHealth());}
       if(pathname==='/api/admin/platform-health/recheck'&&req.method==='POST'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});return reply(res,200,await platformHealth({recheck:true}));}
+      // v0.606: publish/sync — the owner configures the hosted endpoint and publishes client snapshots to it.
+      if(pathname==='/api/admin/publish/config'&&req.method==='GET'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const c=readPublishConfig();return reply(res,200,{endpoint:c.endpoint||'',tokenSet:!!c.token,lastPublish:readPublishStatus()});}
+      if(pathname==='/api/admin/publish/config'&&req.method==='POST'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const b=await bodyJson(req,4000);const endpoint=String(b.endpoint||'').trim();
+        if(endpoint&&!/^https:\/\/[^\s/][^\s]*$/i.test(endpoint))return reply(res,400,{error:'The hosted endpoint must be an https:// URL.'});
+        const cur=readPublishConfig();const next={endpoint,token:(b.token!=null&&b.token!=='')?String(b.token).slice(0,200):(cur.token||'')};
+        writePublishConfig(next);try{audit.record('publish.configured',{endpointSet:!!endpoint,tokenSet:!!next.token})}catch{}
+        return reply(res,200,{ok:true,endpoint,tokenSet:!!next.token});}
+      if(pathname==='/api/admin/publish'&&req.method==='POST'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const c=readPublishConfig();if(!c.endpoint||!c.token)return reply(res,400,{error:'Set the hosted endpoint URL and ingest token before publishing.'});
+        const b=await bodyJson(req,2000);const orgs=commercial.orgs();const projects=pipeProxy.list();const health=await platformHealth().catch(()=>null);
+        const targets=b.orgId?orgs.filter(o=>o.id===String(b.orgId)):orgs;
+        if(!targets.length)return reply(res,400,{error:'No client workspace to publish.'});
+        const results=[];
+        for(const org of targets){
+          const members=identity.list().filter(u=>u.role==='client'&&(u.orgId||'default')===org.id&&!u.disabled).map(u=>({username:u.username,displayName:u.displayName}));
+          const requests=clientRequests.listForOrg(org.id);
+          const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members});
+          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[]};}
+          results.push({orgId:org.id,name:org.name,ok:r.ok,status:r.status,apps:snap.appCount,provisioned:r.provisioned||[],error:r.error||null});
+        }
+        const status={at:new Date().toISOString(),by:ctx.user.username,results};writePublishStatus(status);
+        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length})}catch{}
+        return reply(res,200,status);}
       // v0.390: local "Ask the platform" assistant (owner/admin; grounded in the platform's own data).
       if(pathname==='/api/admin/assistant/context'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
        const snap=await assistantSnapshot(ctx);
