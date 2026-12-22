@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="tcl-ui-version" content="0.630.0">
+<meta name="tcl-ui-version" content="0.642.0">
 <title>TCL · Client Portal</title>
 <link rel="stylesheet" href="/styles.css">
 <script src="/portal.js" defer></script>
@@ -33,6 +33,21 @@
   <p id="portalOrg"></p>
   <section id="portalMsg" class="tcl-small-note" aria-live="polite"></section>
   <section id="portalApps" aria-live="polite"></section>
+  <section id="portalScan" class="portal-requests" hidden>
+    <h2 class="portal-h2">Security scan</h2>
+    <p class="tcl-small-note">Check a website's security posture — TLS and the protective headers that keep attackers out — or scan source code for vulnerabilities. Site scans are read-only and non-intrusive.</p>
+    <form id="portalScanForm" class="portal-form">
+      <input id="scanUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-site.com">
+      <div class="portal-form-row"><button id="scanSiteBtn" type="submit" class="btn primary">Scan site</button><span id="scanMsg" class="tcl-small-note" aria-live="polite"></span></div>
+    </form>
+    <details class="portal-scan-code">
+      <summary>Scan source code instead</summary>
+      <input id="scanCodeName" type="text" autocomplete="off" spellcheck="false" placeholder="file name, e.g. app.js">
+      <textarea id="scanCodeBody" rows="5" placeholder="Paste source code to scan for vulnerabilities…"></textarea>
+      <div class="portal-form-row"><button id="scanCodeBtn" type="button" class="btn secondary">Scan code</button></div>
+    </details>
+    <div id="scanResult" class="portal-apps" aria-live="polite"></div>
+  </section>
   <section class="portal-requests">
     <h2 class="portal-h2">Requests</h2>
     <p class="tcl-small-note">Ask for a change or report an issue. We'll pick it up and update its status here.</p>

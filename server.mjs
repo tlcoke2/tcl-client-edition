@@ -48,6 +48,8 @@ import {openClientRequests,validateRequest,buildRequest,clientView} from './src/
 import {validateTeamInvite,memberView,canManage} from './src/phase559-client-team.mjs';
 import {buildSnapshot,validateSnapshot,ingestAuthOk,portalFromSnapshot,renderSnapshotReportHtml,createSnapshotStore,publishSnapshot} from './src/phase583-publish.mjs';
 import {openClientActions,validateActionRequest,buildActionRequest,ACTION_TYPES} from './src/phase595-client-actions.mjs';
+import {runSiteScan,runCodeScan,scanEntitled} from './src/phase607-client-scan.mjs';
+import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
 import { canonicalDir, enforceTrustedRoot, isProject, projectMeta, discoverProjects, buildPlan, inventoryLocalProject, redact, makeCommand, RUN_MODES, syntheticTestEnv, dashboardAssetContract, servedAssetName } from './src/core.mjs';
 import { auditTecProject } from './src/tec-audit.mjs';
@@ -451,6 +453,13 @@ securityMonitor.schedule();setTimeout(()=>{securityMonitor.tick().catch(()=>{})}
 // v0.606: publish/sync — hosted snapshot store + the owner's local publish config/status (secrets in .private).
 const snapshotStore=createSnapshotStore(path.join(PRIVATE,'snapshots'));
 const clientActions=openClientActions({dir:path.join(PRIVATE,'client-actions')}); // v0.618: self-service gated actions
+// v0.642: client scanning — per-workspace entitlement (owner-set, rides the snapshot) + a DNS resolver the SSRF guard uses.
+const SCAN_ENTITLE=path.join(PRIVATE,'scan-entitlements.json');
+const readScanEntitlements=()=>{try{const o=JSON.parse(fs.readFileSync(SCAN_ENTITLE,'utf8'));return o&&typeof o==='object'?o:{}}catch{return {}}};
+const writeScanEntitlements=o=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(SCAN_ENTITLE,JSON.stringify(o,null,2));};
+const scanResolver=async host=>{const r=await dns.promises.lookup(host,{all:true});return r.map(x=>({address:x.address}));};
+const scanThrottle=new Map(); // per-org simple rate limit for scans
+const scanAllowed=org=>{const n=Date.now(),w=scanThrottle.get(org)||[];const recent=w.filter(t=>n-t<60000);if(recent.length>=6)return false;recent.push(n);scanThrottle.set(org,recent);return true;};
 const PUBLISH_CFG=path.join(PRIVATE,'publish-config.json'),PUBLISH_STATUS=path.join(PRIVATE,'publish-status.json');
 const readPublishConfig=()=>{try{return JSON.parse(fs.readFileSync(PUBLISH_CFG,'utf8'))}catch{return {}}};
 const writePublishConfig=c=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(PUBLISH_CFG,JSON.stringify(c));};
@@ -789,6 +798,26 @@ async function handlerInner(req,res){
         const rec=buildActionRequest({orgId,user:ctx.user,appId:(apps.find(a=>a.title===v.appTitle)||{}).id||null,appTitle:v.appTitle,action:v.action,note:v.note});
         clientActions.create(rec);try{audit.record('portal.action_requested',{org:orgId,id:rec.id,action:rec.action})}catch{}
         return reply(res,200,{ok:true,action:{id:rec.id,appTitle:rec.appTitle,action:rec.action,note:rec.note,status:rec.status,createdAt:rec.createdAt,updatedAt:rec.updatedAt}});}
+      // v0.642: client security scanning — entitlement rides the published snapshot; non-intrusive site scan + code (SAST).
+      if(pathname==='/api/portal/scan'&&req.method==='GET'){
+        const snap=snapshotStore.get((ctx.user&&ctx.user.orgId)||'default');
+        return reply(res,200,{enabled:scanEntitled(snap)});}
+      if(pathname==='/api/portal/scan/site'&&req.method==='POST'){
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
+        if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
+        const b=await bodyJson(req,2000);const out=await runSiteScan(b.url,{resolver:scanResolver});
+        try{audit.record('portal.scan_site',{org:orgId,ok:out.ok,grade:out.grade||null})}catch{}
+        return reply(res,out.ok?200:400,out);}
+      if(pathname==='/api/portal/scan/code'&&req.method==='POST'){
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
+        if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
+        const b=await bodyJson(req,2_000_000);const out=await runCodeScan(b.files,{profileId:String(b.profile||'generic')});
+        try{audit.record('portal.scan_code',{org:orgId,ok:out.ok,findings:out.summary&&out.summary.count})}catch{}
+        return reply(res,out.ok?200:400,out);}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         const snap=snapshotStore.get(orgId); // v0.606: hosted renders the report from the published snapshot
@@ -818,11 +847,12 @@ async function handlerInner(req,res){
         const targets=b.orgId?orgs.filter(o=>o.id===String(b.orgId)):orgs;
         if(!targets.length)return reply(res,400,{error:'No client workspace to publish.'});
         const decisions=clientActions.decisionsToSync(); // v0.618: carry the owner's approvals/rejections up (idempotent)
+        const ent=readScanEntitlements(); // v0.642: per-workspace scanning entitlement
         const results=[];let pulled=0;
         for(const org of targets){
           const members=identity.list().filter(u=>u.role==='client'&&(u.orgId||'default')===org.id&&!u.disabled).map(u=>({username:u.username,displayName:u.displayName}));
           const requests=clientRequests.listForOrg(org.id);
-          const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members});
+          const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members,scanEnabled:!!ent[org.id]});
           let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
           if(r.ok&&r.inbox&&Array.isArray(r.inbox.actions))pulled+=clientActions.mergeInbox(r.inbox.actions).added; // pull queued client actions into the local approval queue
           results.push({orgId:org.id,name:org.name,ok:r.ok,status:r.status,apps:snap.appCount,provisioned:r.provisioned||[],error:r.error||null});
@@ -830,6 +860,15 @@ async function handlerInner(req,res){
         const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled};writePublishStatus(status);
         try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled})}catch{}
         return reply(res,200,status);}
+      // v0.642: owner sets which client workspaces have the security-scanning plan feature (synced on publish).
+      if(pathname==='/api/admin/scan-entitlements'&&req.method==='GET'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        return reply(res,200,{entitlements:readScanEntitlements()});}
+      if(pathname==='/api/admin/scan-entitlements'&&req.method==='POST'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const b=await bodyJson(req,2000);const orgId=String(b.orgId||'');
+        if(!/^[a-z][a-z0-9-]{2,31}$/.test(orgId))return reply(res,400,{error:'Invalid workspace.'});
+        const ent=readScanEntitlements();if(b.enabled)ent[orgId]=true;else delete ent[orgId];writeScanEntitlements(ent);
+        try{audit.record('scan.entitlement_set',{org:orgId,enabled:!!b.enabled})}catch{}
+        return reply(res,200,{ok:true,orgId,enabled:!!b.enabled,note:'Takes effect for the client on your next publish.'});}
       // v0.618: owner approval queue for client-requested gated actions (populated by publish pulls).
       if(pathname==='/api/admin/client-actions'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
         return reply(res,200,{actions:clientActions.listAll(),counts:clientActions.counts()});}

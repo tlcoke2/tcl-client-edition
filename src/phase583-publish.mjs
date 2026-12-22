@@ -19,7 +19,7 @@ const safeStatus=s=>{const v=String(s||'unknown').toLowerCase();return ['live','
 const str=(v,n)=>String(v==null?'':v).slice(0,n);
 
 /** Build one client's snapshot from local platform data. Strictly scoped to a single orgId. Pure. */
-export function buildSnapshot({orgId,org=null,projects=[],health=null,requests=[],members=[]}={}){
+export function buildSnapshot({orgId,org=null,projects=[],health=null,requests=[],members=[],scanEnabled=false}={}){
  if(!ORG_RE.test(String(orgId||'')))throw Object.assign(new Error('Invalid organisation.'),{statusCode:400});
  const healthApps=(health&&health.apps)||[];
  const apps=(projects||[]).filter(p=>((p.orgId||'default')===orgId)).map(p=>{
@@ -33,6 +33,7 @@ export function buildSnapshot({orgId,org=null,projects=[],health=null,requests=[
   apps,appCount:apps.length,
   requests:(requests||[]).slice(0,500).map(r=>({id:str(r.id,64),subject:str(r.subject,200),status:str(r.status||'open',40),createdAt:r.createdAt||null})),
   members:(members||[]).filter(m=>m&&m.username).slice(0,500).map(m=>({username:str(m.username,32).toLowerCase(),displayName:str(m.displayName||m.username,60)})),
+  scanEnabled:!!scanEnabled,
   generatedAt:new Date().toISOString(),
  };
 }
@@ -53,6 +54,7 @@ export function validateSnapshot(body){
   appCount:0,
   requests:(Array.isArray(b.requests)?b.requests:[]).slice(0,500).map(r=>({id:str(r.id,64),subject:str(r.subject,200),status:str(r.status||'open',40),createdAt:r.createdAt||null})),
   members:(Array.isArray(b.members)?b.members:[]).slice(0,500).map(m=>({username:str(m.username,32).toLowerCase(),displayName:str(m.displayName||m.username,60)})).filter(m=>USER_RE.test(m.username)),
+  scanEnabled:!!b.scanEnabled,
   generatedAt:b.generatedAt||null,
   receivedAt:new Date().toISOString(),
  };
@@ -78,6 +80,7 @@ export function portalFromSnapshot(snapshot,{user=null}={}){
   displayName:(user&&(user.displayName||user.username))||null,
   apps,appCount:apps.length,
   reportAvailable:apps.length>0,
+  scanEnabled:!!s.scanEnabled,
   hosted:true,
   publishedAt:s.generatedAt||null,
   generatedAt:new Date().toISOString(),

@@ -33,6 +33,7 @@
   if(data.reportAvailable){const b=$('portalReport');b.hidden=false;b.addEventListener('click',()=>{window.location.href='/api/portal/report';});}
   const sel=$('reqApp');if(sel&&data.apps)for(const a of data.apps){const o=document.createElement('option');o.value=a.title;o.textContent=a.title;sel.appendChild(o);}
   const asel=$('actApp');if(asel&&data.apps)for(const a of data.apps){const o=document.createElement('option');o.value=a.title;o.textContent=a.title;asel.appendChild(o);}
+  show('portalScan',!!data.scanEnabled); // v0.642: scanning appears only when the client's plan includes it
   await loadRequests();
   await loadActions();
   await loadTeam();
@@ -115,6 +116,45 @@
  wireForm();
  wireActions();
  wireTeam();
+ // ---- v0.642 security scanning ----
+ function scanSev(s){return s==='critical'||s==='high'?'FAIL':s==='medium'?'WARN':'';}
+ function renderSiteScan(r){
+  const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
+  const h=document.createElement('p');h.appendChild(chip('Grade '+r.grade,r.grade==='A'?'PASS':r.grade==='B'?'WARN':'FAIL'));
+  const sub=document.createElement('span');sub.className='tcl-small-note';sub.textContent=' '+r.url+' — '+(r.summary.toFix||0)+' to fix, '+(r.summary.ok||0)+' ok';h.appendChild(sub);box.appendChild(h);
+  const ul=document.createElement('ul');ul.className='portal-apps';
+  for(const c of r.checks){const li=document.createElement('li');
+   li.appendChild(chip(c.status==='ok'?'ok':c.severity,c.status==='ok'?'PASS':scanSev(c.severity)));
+   const t=document.createElement('strong');t.textContent=' '+c.title;li.appendChild(t);
+   const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' — '+(c.status==='ok'?c.plain:(c.fix||c.plain));li.appendChild(s);
+   ul.appendChild(li);}
+  box.appendChild(ul);
+ }
+ function renderCodeScan(r){
+  const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
+  const h=document.createElement('p');h.appendChild(chip((r.summary.count||0)+' finding'+(r.summary.count===1?'':'s'),r.summary.count?'FAIL':'PASS'));
+  const sub=document.createElement('span');sub.className='tcl-small-note';sub.textContent=' across '+r.files+' file'+(r.files===1?'':'s');h.appendChild(sub);box.appendChild(h);
+  if(!r.findings.length){box.appendChild(Object.assign(document.createElement('p'),{className:'tcl-small-note',textContent:'No common vulnerabilities found in the submitted code.'}));return;}
+  const ul=document.createElement('ul');ul.className='portal-apps';
+  for(const f of r.findings.slice(0,100)){const li=document.createElement('li');
+   li.appendChild(chip(f.severity,scanSev(f.severity)));
+   const t=document.createElement('strong');t.textContent=' '+f.title;li.appendChild(t);
+   const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' — '+(f.file||'')+(f.line?(':'+f.line):'')+(f.fix?(' · '+f.fix):'');li.appendChild(s);
+   ul.appendChild(li);}
+  box.appendChild(ul);
+ }
+ const scanForm=$('portalScanForm');if(scanForm)scanForm.addEventListener('submit',async e=>{e.preventDefault();
+  const url=$('scanUrl').value.trim();if(!url){$('scanMsg').textContent='Enter a web address.';return;}
+  $('scanMsg').textContent='Scanning…';$('scanResult').replaceChildren();
+  try{const r=await fetch('/api/portal/scan/site',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({url})});
+   const j=await r.json().catch(()=>({}));if(j&&j.ok)renderSiteScan(j);else $('scanMsg').textContent=(j&&j.error)||'Scan failed.';
+  }catch{$('scanMsg').textContent='Could not scan right now.';}});
+ const scanCode=$('scanCodeBtn');if(scanCode)scanCode.addEventListener('click',async()=>{
+  const name=$('scanCodeName').value.trim()||'input.js',body=$('scanCodeBody').value;if(!body){$('scanMsg').textContent='Paste some code first.';return;}
+  $('scanMsg').textContent='Scanning code…';$('scanResult').replaceChildren();
+  try{const r=await fetch('/api/portal/scan/code',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({files:{[name]:body}})});
+   const j=await r.json().catch(()=>({}));if(j&&j.ok)renderCodeScan(j);else $('scanMsg').textContent=(j&&j.error)||'Scan failed.';
+  }catch{$('scanMsg').textContent='Could not scan right now.';}});
  // ---- sign-in + first-time password change (hosted portal has no owner console) ----
  let currentPass='';
  $('portalLoginForm')&&$('portalLoginForm').addEventListener('submit',async e=>{e.preventDefault();

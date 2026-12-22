@@ -60,6 +60,7 @@ const RULES=[
  [/^\/api\/portal(?:\/.*)?$/,'GET','portal.view'],
  [/^\/api\/portal\/requests$/,'POST','portal.request'],
  [/^\/api\/portal\/actions$/,'POST','portal.request'], // v0.618: client requests a gated action
+ [/^\/api\/portal\/scan\/(site|code)$/,'POST','portal.request'], // v0.642: client runs a security scan
  [/^\/api\/portal\/team\/(?:invite|remove)$/,'POST','portal.team'],
  [/^\/api\/admin\/client-requests\/status$/,'POST','admin.view'],
  // administration
