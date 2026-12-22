@@ -1,0 +1,146 @@
+/** TCL Full-Stack Lab v0.8.0. Declarative full-stack prototypes only.
+ * AI suggests a bounded data contract; deterministic, reviewed templates produce
+ * a working local Node API and accessible browser client. No AI source code is
+ * executed by the workbench, and no remote deployment or repository mutation.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
+import {randomBytes,randomUUID,createHash,createCipheriv,createDecipheriv} from 'node:crypto';
+import {localModels,readGeneration} from './agent.mjs';
+
+const ID=/^[a-f\d]{24}$/;
+const word=/^[a-z][a-z\d]{1,23}$/;
+const sha=t=>createHash('sha256').update(t).digest('hex');
+const now=()=>new Date().toISOString();
+const trim=(v,n)=>String(v??'').trim().slice(0,n);
+const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+const jsonSafe=v=>JSON.stringify(v).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026');
+const forbid=/password|secret|token|credential|patientname|medicalrecord|ssn|nationalid|privatekey|apikey|cardnumber|diagnosis/i;
+function normalizeField(f){
+  if(!f||!word.test(f.name||'')||['id','createdat','updatedat','__proto__','constructor'].includes(f.name))throw Error('Field name must be a safe lowercase identifier (not a reserved field).');
+  if(forbid.test(f.name))throw Error('Sensitive or identity-bearing fields are not allowed in synthetic Lab data: '+f.name);
+  if(!['text','number','date','boolean'].includes(f.type))throw Error('Unsupported field type.');
+  return {name:f.name,label:trim(f.label||f.name,50),type:f.type,required:f.required===true};
+}
+export function validateSpec(raw,{prior=null,allowRemoval=false}={}){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('AI did not return a full-stack blueprint.');
+  if(!Array.isArray(raw.entities)||raw.entities.length<1||raw.entities.length>3)throw Error('Blueprint needs 1–3 synthetic data entities.');
+  const names=new Set();const entities=raw.entities.map(e=>{
+    if(!e||!word.test(e.name||'')||['constructor','prototype','tostring','valueof','hasownproperty'].includes(e.name)||names.has(e.name)||forbid.test(e.name))throw Error('Unsafe or duplicate entity name.');
+    names.add(e.name);
+    if(!Array.isArray(e.fields)||e.fields.length<1||e.fields.length>8)throw Error('Each entity needs 1–8 fields.');
+    const fs=e.fields.map(normalizeField),unique=new Set(fs.map(f=>f.name));
+    if(unique.size!==fs.length)throw Error('Duplicate field names are prohibited.');
+    return {name:e.name,label:trim(e.label||e.name,60),fields:fs};
+  });
+  if(prior&&!allowRemoval){
+    for(const old of prior.entities){
+      const current=entities.find(x=>x.name===old.name);
+      if(!current)throw Error('AI omitted an existing entity; destructive schema changes require separate review.');
+      for(const f of old.fields)if(!current.fields.some(x=>x.name===f.name&&x.type===f.type))throw Error('AI dropped or changed a field; destructive schema changes require separate review.');
+    }
+  }
+  const title=trim(raw.title||'New full-stack prototype',70),summary=trim(raw.summary||'Synthetic local application',400);
+  if(!title)throw Error('Application title is required.');
+  const result={title,summary,entities};
+  if(JSON.stringify(result).length>6500)throw Error('Blueprint is too large for secure local rendering.');
+  return result;
+}
+export function starterSpec(){return validateSpec({title:'Synthetic Appointment Manager',summary:'An offline demonstrator with a local in-memory Node API and synthetic records. Not intended for patient data.',entities:[{name:'appointment',label:'Appointments',fields:[{name:'patientref',label:'Synthetic patient reference',type:'text',required:true},{name:'doctorref',label:'Synthetic clinician reference',type:'text',required:true},{name:'date',label:'Appointment date',type:'date',required:true},{name:'notes',label:'Demo notes',type:'text',required:false},{name:'confirmed',label:'Confirmed',type:'boolean',required:false}]}]});}
+function atomic(file,content){const tmp=file+'.'+randomBytes(5).toString('hex')+'.tmp';fs.writeFileSync(tmp,content,{flag:'wx',mode:0o600});try{fs.renameSync(tmp,file);}catch(e){fs.rmSync(tmp,{force:true});throw e}}
+function page(spec){
+  const links=spec.entities.map(e=>`<button type="button" class="tab" data-entity="${e.name}">${escape(e.label)}</button>`).join('');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(spec.title)} · Local Prototype</title><link rel="stylesheet" href="/styles.css"></head><body><header><div class="brand">TCL · ENGINEERING PROTOTYPE</div><p class="badge">SYNTHETIC DATA ONLY · LOCAL</p><h1>${escape(spec.title)}</h1><p class="subtitle">${escape(spec.summary)}</p></header><main><aside><p class="eyebrow">Modules</p><nav id="moduleTabs" aria-label="Application modules">${links}</nav><p class="notice">This prototype is not a clinical system, not externally published, and has no authentication or permanent database.</p></aside><section class="content"><div class="panel"><div class="toolbar"><h2 id="entityTitle">Records</h2><button id="refreshButton" type="button">Refresh</button></div><p id="feedback" role="status" aria-live="polite"></p><form id="entryForm"><div id="entryFields" class="fields"></div><button type="submit">Save synthetic record</button></form></div><div class="panel"><h3>Existing synthetic records</h3><div id="records" aria-live="polite">No records</div></div></section></main><footer>Private local demo · Generated from a validated data contract · No real patient or customer data</footer><script src="/app.js" defer></script></body></html>`;
+}
+function style(){return `:root{font-family:system-ui,Segoe UI,sans-serif;color:#152b40;background:#f2f6fa}*{box-sizing:border-box}body{margin:0}header{background:linear-gradient(110deg,#122d47,#1d697e);color:white;padding:33px clamp(18px,4vw,72px)}h1{font-size:clamp(1.7rem,3vw,3rem);margin:11px 0}.brand,.eyebrow{font-size:.75rem;letter-spacing:.14em;font-weight:800}.badge{font-size:.74rem;opacity:.87}.subtitle{opacity:.9;max-width:700px;line-height:1.6}main{display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;max-width:1400px;margin:auto;padding:26px}aside,.panel{background:#fff;border:1px solid #d6e2eb;border-radius:16px;padding:23px;box-shadow:0 5px 22px #193c5710}aside{align-self:start}nav{display:grid;gap:9px;margin:24px 0}button{font:inherit;border:1px solid #277089;border-radius:9px;background:#176c86;color:#fff;padding:10px 14px;cursor:pointer}button:hover{filter:brightness(.95)}.tab{background:#edf7fa;color:#184157;text-align:left}.tab.active{background:#176c86;color:white}.content{display:grid;gap:22px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:15px 0}label{display:grid;gap:6px;font-size:.94rem;font-weight:600}input{width:100%;font:inherit;padding:10px;border:1px solid #a9bbcc;border-radius:7px}input[type=checkbox]{width:auto;justify-self:start}.notice{font-size:.8rem;color:#526a7b;line-height:1.5}#feedback{min-height:20px;color:#166e66}.entry{border:1px solid #dce6ee;border-radius:10px;padding:14px;margin:9px 0}.entry .meta{font-size:.78rem;color:#66798c}.entry button{background:#fff;color:#954044;border:1px solid #bd8991;padding:6px 11px}.entry dl{display:grid;grid-template-columns:120px 1fr;gap:7px;font-size:.9rem}.entry dt{font-weight:700}footer{color:#576e7c;text-align:center;padding:30px}@media(max-width:750px){main{grid-template-columns:1fr}.fields{grid-template-columns:1fr}}`}
+// No arbitrary AI code, no innerHTML from generated/user-supplied record values.
+function client(spec){return `const SPEC=${jsonSafe(spec)};\n`+`const $=id=>document.getElementById(id);
+let active=SPEC.entities[0];
+const Api=window.__TCL_DEMO_API__||{
+  async list(name){const r=await fetch('/api/'+name);if(!r.ok)throw Error('API error '+r.status);return r.json()},
+  async create(name,data){const r=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await r.json();if(!r.ok)throw Error(result.error||'Request failed');return result},
+  async remove(name,id){const r=await fetch('/api/'+name+'/'+encodeURIComponent(id),{method:'DELETE'});if(!r.ok)throw Error('Delete failed');}
+};
+const label=(text,el)=>{el.textContent=String(text??'')};
+async function show(){label(active.label,$('entityTitle'));const fields=$('entryFields');fields.replaceChildren();for(const f of active.fields){const l=document.createElement('label');label(f.label,l);const i=document.createElement('input');i.name=f.name;i.required=f.required;i.type=f.type==='number'?'number':f.type==='date'?'date':f.type==='boolean'?'checkbox':'text';if(i.type==='number')i.step='any';if(i.type==='text')i.maxLength=140;l.append(i);fields.append(l)}await refresh()}
+async function refresh(){const box=$('records');box.replaceChildren();try{const rows=await Api.list(active.name);if(!rows.length){box.textContent='No synthetic records yet.';return}for(const row of rows){const wrap=document.createElement('article');wrap.className='entry';const meta=document.createElement('div');meta.className='meta';meta.textContent='Record '+row.id;wrap.append(meta);const dl=document.createElement('dl');for(const f of active.fields){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=f.label;dd.textContent=String(row[f.name]??'');dl.append(dt,dd)}wrap.append(dl);const del=document.createElement('button');del.type='button';del.textContent='Remove synthetic record';del.addEventListener('click',async()=>{try{await Api.remove(active.name,row.id);await refresh()}catch(e){$('feedback').textContent=e.message}});wrap.append(del);box.append(wrap)}}catch(e){$('feedback').textContent='Cannot load records: '+e.message}}
+$('moduleTabs').querySelectorAll('button[data-entity]').forEach(b=>b.addEventListener('click',async()=>{active=SPEC.entities.find(x=>x.name===b.dataset.entity)||active;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t===b));await show()}));
+$('refreshButton').addEventListener('click',()=>void refresh());
+$('entryForm').addEventListener('submit',async e=>{e.preventDefault();const data={};for(const f of active.fields){const field=e.currentTarget.elements.namedItem(f.name);data[f.name]=f.type==='boolean'?field.checked:f.type==='number'?Number(field.value):field.value.trim()}try{await Api.create(active.name,data);$('feedback').textContent='Synthetic record saved locally.';e.currentTarget.reset();await refresh()}catch(err){$('feedback').textContent='Validation: '+err.message}});
+$('moduleTabs').querySelector('button').classList.add('active');void show();\n`}
+// Exported local Node backend is a reviewed deterministic template rather than executed AI output.
+function backend(spec){return `import http from 'node:http';\nimport {randomUUID} from 'node:crypto';\nimport fs from 'node:fs';\nimport path from 'node:path';
+\nimport {fileURLToPath} from 'node:url';\n`+`const SPEC=${jsonSafe(spec)};\n`+`const root=path.dirname(fileURLToPath(import.meta.url));
+const DB=Object.fromEntries(SPEC.entities.map(e=>[e.name,new Map()]));
+const entities=Object.fromEntries(SPEC.entities.map(e=>[e.name,e]));
+const send=(res,code,data)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(data))};
+const bad=(message,code=400)=>({code,error:message});
+function check(entity,record){if(!record||typeof record!=='object'||Array.isArray(record))return bad('JSON object required');const value={};const allowed=new Set(entity.fields.map(x=>x.name));if(Object.keys(record).some(k=>!allowed.has(k)))return bad('Unexpected input field');for(const f of entity.fields){const v=record[f.name];if((v===undefined||v===null||v==='')&&f.required)return bad('Required field missing: '+f.name);if(v===undefined||v===null||v==='')continue;if(f.type==='text'&&!(typeof v==='string'&&v.length<=140))return bad('Invalid text field: '+f.name);if(f.type==='number'&&!(typeof v==='number'&&Number.isFinite(v)))return bad('Invalid number field: '+f.name);if(f.type==='boolean'&&typeof v!=='boolean')return bad('Invalid boolean field: '+f.name);if(f.type==='date'&&!(typeof v==='string'&&/^\\d{4}-\\d{2}-\\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v))return bad('Invalid ISO date: '+f.name);value[f.name]=v;}return {value}}
+function readBody(req){return new Promise((resolve,reject)=>{let raw='',length=0;req.on('data',part=>{length+=part.length;if(length>16384){reject(Error('Body too large'));req.destroy();return}raw+=part});req.on('end',()=>{try{resolve(JSON.parse(raw||'{}'))}catch{reject(Error('Invalid JSON'))}});req.on('error',reject)})}
+function serveText(res,filename,type){const file=path.join(root,filename);res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"});res.end(fs.readFileSync(file))}
+export function createApp(){return http.createServer(async(req,res)=>{try{const host=req.headers.host||'';if(!/^127\\.0\\.0\\.1(?::\\d+)?$/.test(host)&&!/^localhost(?::\\d+)?$/.test(host))return send(res,403,{error:'Local host only'});if(req.method!=='GET'&&req.headers.origin&&!/^http:\\/\\/(?:127\\.0\\.0\\.1|localhost):\\d+$/.test(req.headers.origin))return send(res,403,{error:'Origin denied'});const pathname=new URL(req.url,'http://127.0.0.1').pathname;if(req.method==='GET'&&pathname==='/')return serveText(res,'index.html','text/html; charset=utf-8');if(req.method==='GET'&&pathname==='/app.js')return serveText(res,'app.js','text/javascript; charset=utf-8');if(req.method==='GET'&&pathname==='/styles.css')return serveText(res,'styles.css','text/css; charset=utf-8');const parts=pathname.split('/').filter(Boolean);if(parts[0]!=='api'||!Object.hasOwn(entities,parts[1])||parts.length>3)return send(res,404,{error:'Not found'});const name=parts[1],store=DB[name],id=parts[2];if(req.method==='GET'){if(!id)return send(res,200,[...store.values()]);const record=store.get(id);return send(res,record?200:404,record||{error:'Not found'})}if(req.method==='POST'&&!id){const data=check(entities[name],await readBody(req));if(data.error)return send(res,data.code,data);const row={id:randomUUID(),...data.value};store.set(row.id,row);return send(res,201,row)}if(req.method==='PATCH'&&id){const before=store.get(id);if(!before)return send(res,404,{error:'Not found'});const data=check(entities[name],await readBody(req));if(data.error)return send(res,data.code,data);const row={...before,...data.value};store.set(id,row);return send(res,200,row)}if(req.method==='DELETE'&&id){if(!store.delete(id))return send(res,404,{error:'Not found'});return send(res,200,{ok:true})}send(res,405,{error:'Method not allowed'})}catch(e){send(res,400,{error:'Invalid request'})}})}
+if(process.argv[1]&&path.resolve(process.argv[1])===path.resolve(fileURLToPath(import.meta.url))){const port=Number(process.env.TCL_DEMO_PORT||8808);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');createApp().listen(port,'127.0.0.1',()=>console.log('TCL synthetic demo: http://127.0.0.1:'+port))}
+`;}
+export function compileProject(spec){const validated=validateSpec(spec);return {'index.html':page(validated),'styles.css':style(),'app.js':client(validated),'server.mjs':backend(validated),'package.json':JSON.stringify({name:'tcl-synthetic-fullstack-demo',version:'0.1.0',private:true,type:'module',engines:{node:'>=22'},scripts:{test:'node --test test/*.test.mjs',start:'node server.mjs'}},null,2)+'\n'};}
+export function previewDoc(spec){const validated=validateSpec(spec),compiled=compileProject(validated),nonce=randomBytes(16).toString('base64');
+  const csp=`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src 'none'; frame-ancestors 'none'`;
+  // Deterministic mock API never uses the network or user-provided source code.
+  const demo=`const db={};window.__TCL_DEMO_API__={async list(n){return [...(db[n]||[])]},async create(n,data){const row={id:'demo-'+Math.random().toString(16).slice(2),...data};(db[n]||(db[n]=[])).push(row);return row},async remove(n,id){db[n]=(db[n]||[]).filter(x=>x.id!==id)}};`;
+  return compiled['index.html'].replace('<link rel="stylesheet" href="/styles.css">',`<style nonce="${nonce}">${compiled['styles.css']}</style>`).replace('<script src="/app.js" defer></script>',`<script nonce="${nonce}">${demo}</script><script nonce="${nonce}">${compiled['app.js']}</script>`).replace('<head>',`<head><meta http-equiv="Content-Security-Policy" content="${csp}">`);
+}
+export function testSource(spec){const name=spec.entities[0].name;return `import {test} from 'node:test';\nimport assert from 'node:assert/strict';\nimport {createApp} from '../server.mjs';\n`+`test('local synthetic CRUD API and input validation',async()=>{const server=createApp();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));try{const port=server.address().port;const url='http://127.0.0.1:'+port+'/api/${name}';const get=await fetch(url);assert.equal(get.status,200);assert.deepEqual(await get.json(),[]);const invalid=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({unexpected:'no'})});assert.equal(invalid.status,400);const data={};${spec.entities[0].fields.map(f=>`data[${JSON.stringify(f.name)}]=${f.type==='number'?'42':f.type==='boolean'?'true':f.type==='date'?"'2026-11-22'":"'synthetic'"};`).join('')}const saved=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});assert.equal(saved.status,201);const row=await saved.json();assert.ok(row.id);const listed=await(await fetch(url)).json();assert.equal(listed.length,1);const removed=await fetch(url+'/'+encodeURIComponent(row.id),{method:'DELETE'});assert.equal(removed.status,200);assert.equal((await(await fetch(url)).json()).length,0);}finally{server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve))}});\n`}
+
+/** Execute only our fixed audited templates, never arbitrary model-supplied code. */
+export function verifyCompiled(spec){
+  const safe=validateSpec(spec),compiled=compileProject(safe),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'tcl-fullstack-qa-'));
+  try{
+    for(const [rel,value] of Object.entries({...compiled,'test/api.test.mjs':testSource(safe)})){
+      const file=path.join(tmp,...rel.split('/'));fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,value,{mode:0o600});
+    }
+    const run=spawnSync(process.execPath,['--test','test/api.test.mjs'],{cwd:tmp,encoding:'utf8',timeout:20000,maxBuffer:300000,
+      env:{PATH:process.env.PATH||'',SystemRoot:process.env.SystemRoot||'',HOME:tmp,USERPROFILE:tmp,TEMP:tmp,TMP:tmp}});
+    if(run.error||run.status!==0)throw Error('Deterministic full-stack QA failed: '+String(run.error?.message||run.stderr||run.stdout).slice(0,500));
+    return {result:'PASS',scope:'SYNTHETIC_LOOPBACK_CRUD_SMOKE_ONLY',test:'Node built-in test framework',hash:sha(Object.values(compiled).join('\0'))};
+  } finally{fs.rmSync(tmp,{recursive:true,force:true})}
+}
+export function openFullstackLab(base,{fetchFn=fetch}={}){
+  const dir=path.join(base,'fullstack-lab');fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const keyfile=path.join(dir,'key.bin'),datafile=path.join(dir,'projects.enc');
+  if(!fs.existsSync(keyfile)){if(fs.existsSync(datafile))throw Error('Encrypted full-stack data exists but its key is missing; refusing to reset.');fs.writeFileSync(keyfile,randomBytes(32),{flag:'wx',mode:0o600})}
+  const key=fs.readFileSync(keyfile);if(key.length!==32)throw Error('Full-stack encryption key invalid.');
+  function encrypt(data){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv),ct=Buffer.concat([cipher.update(JSON.stringify(data),'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),ct])}
+  function decrypt(data){if(data.length<29)throw Error('Full-stack state corrupted.');const decipher=createDecipheriv('aes-256-gcm',key,data.subarray(0,12));decipher.setAuthTag(data.subarray(12,28));return JSON.parse(Buffer.concat([decipher.update(data.subarray(28)),decipher.final()]).toString('utf8'))}
+  let projects=fs.existsSync(datafile)?decrypt(fs.readFileSync(datafile)):[];
+  if(!Array.isArray(projects))throw Error('Full-stack project store invalid.');
+  function save(){atomic(datafile,encrypt(projects))}
+  function find(id){if(!ID.test(id||''))throw Error('Invalid project ID.');const p=projects.find(x=>x.id===id);if(!p)throw Error('Full-stack project not found.');return p}
+  const show=p=>({id:p.id,title:p.title,updatedAt:p.updatedAt,version:p.versions.length,publishedVersion:p.publishedVersion||0,model:p.model||'',messages:p.messages.slice(-30).map(x=>({...x})),summary:p.versions.at(-1)?.spec.summary||''});
+  function create(title){if(projects.length>=30)throw Error('Full-stack project limit reached. Export or archive before creating more.');const p={id:randomBytes(12).toString('hex'),title:trim(title||'New full-stack project',70),updatedAt:now(),messages:[],versions:[],publishedVersion:0};projects.unshift(p);save();return show(p)}
+  function list(){return projects.map(p=>({id:p.id,title:p.title,version:p.versions.length,publishedVersion:p.publishedVersion||0,updatedAt:p.updatedAt,summary:p.versions.at(-1)?.spec.summary||''}))}
+  function get(id){return show(find(id))}
+  function prompt(id,text,model){if(!text||String(text).length<8||String(text).length>2400)throw Error('Describe the feature in 8–2400 characters.');const p=find(id);p.messages.push({role:'user',at:now(),content:text});p.updatedAt=now();p.model=model||p.model;save()}
+  function hold(id,reason){const p=find(id);p.messages.push({role:'assistant',at:now(),content:'HOLD: '+trim(reason,360)});p.updatedAt=now();save()}
+  function commit(id,expected,spec,model){const p=find(id);if(p.versions.length!==expected)throw Error('Full-stack project changed during generation; newer version retained.');const prior=p.versions.at(-1)?.spec;const valid=validateSpec(spec,{prior});const files=compileProject(valid),content=sha(Object.values(files).join('\0'));const qa=verifyCompiled(valid);
+    const version={version:expected+1,at:now(),spec:valid,hash:content,model,qa};p.versions.push(version);p.model=model;p.title=valid.title;p.updatedAt=now();p.messages.push({role:'assistant',at:now(),content:`Full-stack prototype v${version.version} generated: ${valid.summary}. Local API contract and browser preview ready. No repository or production deployment was modified.`,version:version.version});save();return show(p)}
+  function start(id){const p=find(id),spec=starterSpec();return commit(id,p.versions.length,spec,'offline-deterministic-starter')}
+  function inspectVersion(id,version){const p=find(id),v=version?p.versions.find(x=>x.version===Number(version)):p.versions.at(-1);if(!v)throw Error('No verified full-stack version.');const expected=sha(Object.values(compileProject(v.spec)).join('\0'));if(v.hash!==expected)throw Error('Version integrity mismatch.');return v}
+  function reviewSecureExport(id){const v=inspectVersion(id);if(v.qa?.result!=='PASS')throw Error('Verified full-stack QA required before SQLite export.');return {id,version:v.version,spec:v.spec};}
+  function preview(id,version){const v=inspectVersion(id,version);return {version:v.version,html:previewDoc(v.spec),mode:'SANDBOXED_UI_WITH_IN_MEMORY_SIMULATED_API',hash:v.hash,spec:v.spec}}
+  function pin(id){const p=find(id),v=inspectVersion(id);p.publishedVersion=v.version;p.messages.push({role:'assistant',at:now(),content:`Pinned v${v.version} to private local preview only. No public deployment.`});save();return show(p)}
+  function exportNew(id,root){const v=inspectVersion(id),p=find(id);if(!fs.existsSync(root)||!fs.statSync(root).isDirectory())throw Error('Trusted project root not accessible.');const target=path.join(fs.realpathSync(root),`tcl-fullstack-${p.id.slice(0,8)}-v${v.version}`);if(fs.existsSync(target))throw Error('Export already exists; original files not overwritten.');const files=compileProject(v.spec);files['test/api.test.mjs']=testSource(v.spec);files['Run-Local-Preview.cmd']='@echo off\r\ncd /d "%~dp0"\r\nnode server.mjs\r\npause\r\n';files['README.md']='# TCL Synthetic Full-Stack Prototype\n\nThis is a local development demonstration. No authentication, persistent database, clinical workflow validation or public deployment. Do not enter real customer or patient information.\n\nRun `npm test` or `node --test`. Double-click Run-Local-Preview.cmd to launch http://127.0.0.1:8808.\n';fs.mkdirSync(target,{mode:0o700});try{for(const [relative,value]of Object.entries(files)){const f=path.join(target,...relative.split('/'));fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,value,{flag:'wx',mode:0o600})}}catch(e){fs.rmSync(target,{recursive:true,force:true});throw e}return {path:target,version:v.version,files:Object.keys(files).length,notice:'New isolated development project. No existing repository modified, no production deployment.'}}
+  async function generate({id,model,instruction,onProgress=()=>{}}){const p=find(id),expected=p.versions.length,prior=p.versions.at(-1)?.spec;
+    if(!/^[-\w.:/]+$/.test(model||'')||model.length>120||/:cloud$/.test(model))throw Error('Local Ollama model required.');if(!(await localModels(fetchFn)).includes(model))throw Error('Ollama model is not installed.');
+    const schema={type:'object',properties:{title:{type:'string'},summary:{type:'string'},entities:{type:'array',items:{type:'object',properties:{name:{type:'string'},label:{type:'string'},fields:{type:'array',items:{type:'object',properties:{name:{type:'string'},label:{type:'string'},type:{type:'string',enum:['text','number','date','boolean']},required:{type:'boolean'}},required:['name','label','type','required']}}},required:['name','label','fields']}}},required:['title','summary','entities']};
+    const system='You are a careful full-stack software architect, producing a SMALL, deterministic, testable DATA CONTRACT for a safe synthetic in-memory Node.js CRUD app. Analyze the user requirements, maintain prior modules/fields, and propose 1–3 entities, 1–8 fields per entity. Return ONLY JSON matching the schema. Entity and field names must be all lowercase ASCII alphanumeric beginning with a letter, 2–24 characters; no spaces or underscores. Use field types text,number,date,boolean and optional required. NEVER include credentials, patient names, diagnoses, IDs for real people, payment details, unrestricted code, HTML, URLs or external dependencies. The platform will produce Node.js backend and interactive frontend from independently checked templates, not from generated scripts. Never claim production readiness.';
+    const history=p.messages.filter(m=>m.role==='user').slice(-3).map(m=>trim(m.content,300));
+    const user=`CURRENT REQUIREMENTS:\n${instruction}\n\n${prior?'CURRENT VERIFIED CONTRACT (PRESERVE previous entities and their fields unless removed by user and separate review):\n'+JSON.stringify(prior):'Create a new synthetic local application.'}\n\nEarlier user requests:\n${history.join('\n---\n')}\n\nReturn a concise valid JSON blueprint. For UI and backend implementation, the workbench uses verified templates.`;
+    onProgress('Planning data entities and API contract using '+model+'; no code is being executed.');
+    let received=0;const begin=Date.now(),heartbeat=setInterval(()=>onProgress(`AI architecture planning active ${Math.round((Date.now()-begin)/1000)}s; ${received} output characters, source hidden.`),20000);heartbeat.unref?.();
+    try{const res=await fetchFn('http://127.0.0.1:11434/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(420000),body:JSON.stringify({model,system,prompt:user,stream:true,format:schema,options:{temperature:0.05,num_predict:/(?:^|:)3b$/.test(model)?1500:1900}})});if(!res.ok)throw Error('Ollama HTTP '+res.status);
+      const result=await readGeneration(res,{onProgress:n=>{received=n;onProgress(`Ollama returned ${n} structured contract characters (hidden).`)}});if(result.done_reason==='length')throw Error('Ollama exceeded its response budget; use a smaller request.');let raw;try{raw=JSON.parse(result.response)}catch{throw Error('Ollama produced malformed JSON; no version saved.')};onProgress('Validating bounded contract, compiling local UI + API templates and version integrity.');return commit(id,expected,raw,model);
+    }catch(e){hold(id,e.message||String(e));throw e}finally{clearInterval(heartbeat)}
+  }
+  return {list,create,get,prompt,hold,commit,start,preview,pin,exportNew,reviewSecureExport,generate};
+}

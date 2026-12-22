@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="tcl-ui-version" content="0.534.0">
+<title>TCL · Client Portal</title>
+<link rel="stylesheet" href="/styles.css">
+<script src="/portal.js" defer></script>
+</head><body class="tcl-portal">
+<main class="portal-wrap">
+  <header class="portal-head">
+    <div class="portal-mark">T</div>
+    <div><h1>Client Portal</h1><p class="portal-sub">Your workspace</p></div>
+  </header>
+  <p id="portalOrg"></p>
+  <section id="portalMsg" class="tcl-small-note" aria-live="polite"></section>
+  <section id="portalApps" aria-live="polite"></section>
+  <section class="portal-requests">
+    <h2 class="portal-h2">Requests</h2>
+    <p class="tcl-small-note">Ask for a change or report an issue. We'll pick it up and update its status here.</p>
+    <form id="portalReqForm" class="portal-form">
+      <input id="reqSubject" type="text" maxlength="120" placeholder="Subject — e.g. Add a contact form" autocomplete="off">
+      <select id="reqApp"><option value="">General — whole workspace</option></select>
+      <textarea id="reqBody" maxlength="4000" rows="4" placeholder="Describe the change or issue…"></textarea>
+      <div class="portal-form-row"><button id="reqSubmit" type="submit" class="btn primary">Submit request</button><span id="reqMsg" class="tcl-small-note"></span></div>
+    </form>
+    <ul id="reqList" class="portal-apps"></ul>
+  </section>
+  <section class="portal-requests">
+    <h2 class="portal-h2">Team</h2>
+    <p class="tcl-small-note">Invite people to your workspace. Each gets a one-time password (shown once) to sign in with.</p>
+    <form id="portalTeamForm" class="portal-form">
+      <input id="teamUser" type="text" maxlength="32" placeholder="Username — e.g. dana-op" autocomplete="off">
+      <input id="teamName" type="text" maxlength="60" placeholder="Display name — e.g. Dana Okoye" autocomplete="off">
+      <div class="portal-form-row"><button id="teamInvite" type="submit" class="btn primary">Invite</button><span id="teamMsg" class="tcl-small-note"></span></div>
+    </form>
+    <ul id="teamList" class="portal-team"></ul>
+  </section>
+  <footer class="portal-foot">
+    <button id="portalReport" type="button" class="btn primary" hidden>Download my workspace report</button>
+    <button id="portalSignout" type="button" class="btn ghost">Sign out</button>
+  </footer>
+</main>
+</body></html>

@@ -1,0 +1,90 @@
+/* TCL v0.534.0 — client portal (read-only). Self-contained: its own minimal auth bootstrap, no console code.
+   Everything shown is scoped server-side to the signed-in client's own workspace. */
+(function(){
+ const $=id=>document.getElementById(id);
+ async function login(token){try{await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});}catch{}}
+ async function get(path){const r=await fetch(path,{headers:{'X-TCL-Action':'1'}});if(r.status===401)throw {code:401};if(!r.ok){let j={};try{j=await r.json();}catch{} throw j;}return r.json();}
+ function chip(text,kind){const s=document.createElement('span');s.className='ship-gate-status';s.setAttribute('data-status',kind||'');s.textContent=text;return s;}
+ function appKind(status){return status==='live'?'PASS':status==='failed'?'FAIL':status==='building'?'RUN':'WARN';}
+
+ async function boot(){
+  const m=location.hash.match(/access=([A-Za-z0-9._-]+)/);
+  if(m){await login(m[1]);history.replaceState(null,'',location.pathname);}
+  let data;
+  try{data=await get('/api/portal');}
+  catch(e){ if(e&&e.code===401){location.href='/';return;} $('portalMsg').textContent='Could not load your workspace. Please sign in again.'; return; }
+  $('portalOrg').textContent=(data.displayName?data.displayName+' · ':'')+((data.org&&data.org.name)||'');
+  const box=$('portalApps');box.replaceChildren();
+  if(!data.apps||!data.apps.length){ $('portalMsg').textContent='No applications are shared with your workspace yet.'; }
+  else{
+   $('portalMsg').textContent='';
+   const ul=document.createElement('ul');ul.className='portal-apps';
+   for(const a of data.apps){
+    const li=document.createElement('li');
+    li.appendChild(chip(a.grade||a.status,appKind(a.status)));
+    const t=document.createElement('strong');t.textContent=' '+a.title;li.appendChild(t);
+    const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' — '+a.status;li.appendChild(s);
+    ul.appendChild(li);
+   }
+   box.appendChild(ul);
+  }
+  if(data.reportAvailable){const b=$('portalReport');b.hidden=false;b.addEventListener('click',()=>{window.location.href='/api/portal/report';});}
+  const sel=$('reqApp');if(sel&&data.apps)for(const a of data.apps){const o=document.createElement('option');o.value=a.title;o.textContent=a.title;sel.appendChild(o);}
+  await loadRequests();
+  await loadTeam();
+ }
+ function renderTeam(list){
+  const ul=$('teamList');if(!ul)return;ul.replaceChildren();
+  for(const m of list){
+   const li=document.createElement('li');
+   const t=document.createElement('strong');t.textContent=m.displayName||m.username;li.appendChild(t);
+   const u=document.createElement('span');u.className='tcl-small-note';u.textContent=' @'+m.username;li.appendChild(u);
+   const rm=document.createElement('button');rm.type='button';rm.className='btn ghost portal-rm';rm.textContent='Remove';
+   rm.addEventListener('click',async()=>{rm.disabled=true;
+    try{const r=await fetch('/api/portal/team/remove',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({userId:m.id})});
+     if(!r.ok){rm.disabled=false;return;}await loadTeam();}catch{rm.disabled=false;}});
+   li.appendChild(rm);ul.appendChild(li);
+  }
+ }
+ async function loadTeam(){try{renderTeam((await get('/api/portal/team')).members||[]);}catch{}}
+ function wireTeam(){
+  const form=$('portalTeamForm');if(!form)return;
+  form.addEventListener('submit',async e=>{e.preventDefault();
+   const username=$('teamUser').value,displayName=$('teamName').value;
+   $('teamMsg').textContent='Inviting…';
+   try{const r=await fetch('/api/portal/team/invite',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({username,displayName})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){$('teamMsg').textContent=j.error||'Could not invite.';return;}
+    $('teamMsg').textContent='Invited '+(j.member&&j.member.username)+' — one-time password: '+(j.temporaryPassword||'(set)')+' (copy it now)';
+    $('teamUser').value='';$('teamName').value='';await loadTeam();}
+   catch{$('teamMsg').textContent='Could not invite right now.';}});
+ }
+ function reqKind(s){return s==='closed'?'PASS':s==='in_progress'?'RUN':s==='acknowledged'?'WARN':'';}
+ function renderRequests(list){
+  const ul=$('reqList');if(!ul)return;ul.replaceChildren();
+  for(const r of list){const li=document.createElement('li');
+   li.appendChild(chip(String(r.status).replace('_',' '),reqKind(r.status)));
+   const t=document.createElement('strong');t.textContent=' '+r.subject;li.appendChild(t);
+   const s=document.createElement('span');s.className='tcl-small-note';
+   s.textContent=(r.appTitle?r.appTitle+' · ':'')+new Date(r.createdAt).toLocaleDateString();li.appendChild(s);
+   ul.appendChild(li);}
+ }
+ async function loadRequests(){try{renderRequests((await get('/api/portal/requests')).requests||[]);}catch{}}
+ function wireForm(){
+  const form=$('portalReqForm');if(!form)return;
+  form.addEventListener('submit',async e=>{e.preventDefault();
+   const subject=$('reqSubject').value,body=$('reqBody').value,appTitle=$('reqApp').value||undefined;
+   $('reqMsg').textContent='Submitting…';
+   try{const r=await fetch('/api/portal/requests',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({subject,body,appTitle})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){$('reqMsg').textContent=j.error||'Could not submit.';return;}
+    $('reqMsg').textContent='Submitted — thank you.';$('reqSubject').value='';$('reqBody').value='';
+    await loadRequests();}
+   catch{$('reqMsg').textContent='Could not submit right now.';}});
+ }
+
+ const out=$('portalSignout');if(out)out.addEventListener('click',async()=>{try{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'}});}catch{} location.href='/';});
+ wireForm();
+ wireTeam();
+ boot();
+})();
