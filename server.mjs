@@ -49,6 +49,7 @@ import {validateTeamInvite,memberView,canManage} from './src/phase559-client-tea
 import {buildSnapshot,validateSnapshot,ingestAuthOk,portalFromSnapshot,renderSnapshotReportHtml,createSnapshotStore,publishSnapshot} from './src/phase583-publish.mjs';
 import {openClientActions,validateActionRequest,buildActionRequest,ACTION_TYPES} from './src/phase595-client-actions.mjs';
 import {runSiteScan,runCodeScan,scanEntitled} from './src/phase607-client-scan.mjs';
+import {enrichSiteScan} from './src/phase631-deep-scan.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -841,8 +842,9 @@ async function handlerInner(req,res){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
         if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
-        const b=await bodyJson(req,2000);const out=await runSiteScan(b.url,{resolver:scanResolver});
-        try{audit.record('portal.scan_site',{org:orgId,ok:out.ok,grade:out.grade||null})}catch{}
+        const b=await bodyJson(req,2000);let out=await runSiteScan(b.url,{resolver:scanResolver});
+        if(out.ok&&b.deep!==false){try{out=await enrichSiteScan(out)}catch{}} // v0.678: TLS + DNS/email + remediation plan
+        try{audit.record('portal.scan_site',{org:orgId,ok:out.ok,grade:out.grade||null,deep:!!out.sections})}catch{}
         return reply(res,out.ok?200:400,out);}
       if(pathname==='/api/portal/scan/code'&&req.method==='POST'){
         if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});

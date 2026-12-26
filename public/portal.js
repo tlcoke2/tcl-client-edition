@@ -135,17 +135,30 @@
  wireTeam();
  // ---- v0.642 security scanning ----
  function scanSev(s){return s==='critical'||s==='high'?'FAIL':s==='medium'?'WARN':'';}
- function renderSiteScan(r){
-  const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
-  const h=document.createElement('p');h.appendChild(chip('Grade '+r.grade,r.grade==='A'?'PASS':r.grade==='B'?'WARN':'FAIL'));
-  const sub=document.createElement('span');sub.className='tcl-small-note';sub.textContent=' '+r.url+' — '+(r.summary.toFix||0)+' to fix, '+(r.summary.ok||0)+' ok';h.appendChild(sub);box.appendChild(h);
+ function scanChecks(checks){
   const ul=document.createElement('ul');ul.className='portal-apps';
-  for(const c of r.checks){const li=document.createElement('li');
+  for(const c of checks){const li=document.createElement('li');
    li.appendChild(chip(c.status==='ok'?'ok':c.severity,c.status==='ok'?'PASS':scanSev(c.severity)));
    const t=document.createElement('strong');t.textContent=' '+c.title;li.appendChild(t);
    const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' — '+(c.status==='ok'?c.plain:(c.fix||c.plain));li.appendChild(s);
    ul.appendChild(li);}
-  box.appendChild(ul);
+  return ul;
+ }
+ function renderSiteScan(r){
+  const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
+  const h=document.createElement('p');h.appendChild(chip('Headers grade '+r.grade,r.grade==='A'?'PASS':r.grade==='B'?'WARN':'FAIL'));
+  const sub=document.createElement('span');sub.className='tcl-small-note';sub.textContent=' '+r.url;h.appendChild(sub);box.appendChild(h);
+  if(r.sections&&r.sections.length){
+   for(const sec of r.sections){
+    const hd=document.createElement('h3');hd.className='portal-h2';hd.style.fontSize='15px';hd.textContent=sec.name;box.appendChild(hd);
+    box.appendChild(scanChecks(sec.checks||[]));
+    if(sec.certificate&&sec.certificate.issuer){const p=document.createElement('p');p.className='tcl-small-note';p.textContent='Issuer: '+sec.certificate.issuer+' · '+(sec.certificate.daysRemaining!=null?(sec.certificate.daysRemaining+' days left'):'')+(sec.certificate.keyBits?(' · '+sec.certificate.keyBits+'-bit'):'');box.appendChild(p);}
+    if(sec.records){const p=document.createElement('p');p.className='tcl-small-note';p.textContent='MX: '+((sec.records.mx||[]).join(', ')||'—')+' · SPF: '+(sec.records.spf?'yes':'no')+' · DMARC: '+(sec.records.dmarc?'yes':'no');box.appendChild(p);}
+   }
+  }else{box.appendChild(scanChecks(r.checks||[]));}
+  if(r.remediationPlan){const b=document.createElement('button');b.className='btn secondary';b.textContent='Download remediation plan';
+   b.addEventListener('click',()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.remediationPlan],{type:'text/markdown'}));a.download='remediation-plan.md';a.click();});
+   box.appendChild(b);}
  }
  function renderCodeScan(r){
   const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
