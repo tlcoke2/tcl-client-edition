@@ -185,6 +185,34 @@
   try{const r=await fetch('/api/portal/scan/code',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({files:{[name]:body}})});
    const j=await r.json().catch(()=>({}));if(j&&j.ok)renderCodeScan(j);else $('scanMsg').textContent=(j&&j.error)||'Scan failed.';
   }catch{$('scanMsg').textContent='Could not scan right now.';}});
+ // ---- v0.690 domain-ownership verification + exposure scan ----
+ function renderExposure(r){
+  const box=$('scanResult');box.replaceChildren();$('ownMsg').textContent='';
+  const h=document.createElement('p');h.appendChild(chip(r.exposed.length?(r.exposed.length+' exposed'):'None exposed',r.exposed.length?'FAIL':'PASS'));
+  const sub=document.createElement('span');sub.className='tcl-small-note';sub.textContent=' '+r.url+' — '+r.checked+' sensitive paths checked';h.appendChild(sub);box.appendChild(h);
+  box.appendChild(scanChecks(r.checks||[]));
+ }
+ const asUrl=d=>/^https?:\/\//i.test(d)?d:('https://'+d);
+ $('ownStartBtn')&&$('ownStartBtn').addEventListener('click',async()=>{
+  const domain=$('ownDomain').value.trim();if(!domain){$('ownMsg').textContent='Enter your domain.';return;}
+  $('ownMsg').textContent='…';
+  try{const r=await fetch('/api/portal/ownership/start',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({domain})});
+   const j=await r.json().catch(()=>({}));
+   if(j&&j.ok){$('ownRecord').textContent='Add this DNS TXT record, then click Verify: '+j.record+'  →  '+j.value;$('ownMsg').textContent=j.verified?'Already verified.':'Waiting for the TXT record.';}
+   else $('ownMsg').textContent=(j&&j.error)||'Could not start verification.';
+  }catch{$('ownMsg').textContent='Could not start verification.';}});
+ $('ownVerifyBtn')&&$('ownVerifyBtn').addEventListener('click',async()=>{
+  const domain=$('ownDomain').value.trim();if(!domain){$('ownMsg').textContent='Enter your domain.';return;}
+  $('ownMsg').textContent='Checking DNS…';
+  try{const r=await fetch('/api/portal/ownership/verify',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({domain})});
+   const j=await r.json().catch(()=>({}));$('ownMsg').textContent=j&&j.verified?'Verified — you can now run an exposure scan on '+domain+'.':((j&&j.error)||'Not verified yet.');
+  }catch{$('ownMsg').textContent='Could not check right now.';}});
+ $('exposureBtn')&&$('exposureBtn').addEventListener('click',async()=>{
+  const domain=$('ownDomain').value.trim();if(!domain){$('ownMsg').textContent='Enter your domain.';return;}
+  $('ownMsg').textContent='Scanning for exposed files…';$('scanResult').replaceChildren();
+  try{const r=await fetch('/api/portal/scan/exposure',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({url:asUrl(domain)})});
+   const j=await r.json().catch(()=>({}));if(j&&j.ok)renderExposure(j);else $('ownMsg').textContent=(j&&j.error)||'Scan failed.';
+  }catch{$('ownMsg').textContent='Could not scan right now.';}});
  // ---- sign-in + first-time password change (hosted portal has no owner console) ----
  let currentPass='';
  $('portalLoginForm')&&$('portalLoginForm').addEventListener('submit',async e=>{e.preventDefault();

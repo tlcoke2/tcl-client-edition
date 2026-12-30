@@ -50,6 +50,7 @@ import {buildSnapshot,validateSnapshot,ingestAuthOk,portalFromSnapshot,renderSna
 import {openClientActions,validateActionRequest,buildActionRequest,ACTION_TYPES} from './src/phase595-client-actions.mjs';
 import {runSiteScan,runCodeScan,scanEntitled} from './src/phase607-client-scan.mjs';
 import {enrichSiteScan} from './src/phase631-deep-scan.mjs';
+import {createOwnershipStore,runExposureScan} from './src/phase643-client-ownership.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -460,6 +461,8 @@ const SCAN_ENTITLE=path.join(PRIVATE,'scan-entitlements.json');
 const readScanEntitlements=()=>{try{const o=JSON.parse(fs.readFileSync(SCAN_ENTITLE,'utf8'));return o&&typeof o==='object'?o:{}}catch{return {}}};
 const writeScanEntitlements=o=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeFileSync(SCAN_ENTITLE,JSON.stringify(o,null,2));};
 const scanResolver=async host=>{const r=await dns.promises.lookup(host,{all:true});return r.map(x=>({address:x.address}));};
+const scanTxtResolver=async name=>dns.promises.resolveTxt(name); // v0.690: TXT lookups for domain-ownership verification
+const ownershipStore=createOwnershipStore(path.join(PRIVATE,'ownership')); // v0.690: per-org verified-domain store
 const signups=openSignups({dir:path.join(PRIVATE,'client-signups')}); // v0.654: self-service signups
 const signupThrottle=new Map(); // per-remote signup rate limit
 const signupAllowed=ip=>{const n=Date.now(),w=signupThrottle.get(ip)||[];const recent=w.filter(t=>n-t<3600000);if(recent.length>=5)return false;recent.push(n);signupThrottle.set(ip,recent);return true;};
@@ -854,6 +857,29 @@ async function handlerInner(req,res){
         const b=await bodyJson(req,2_000_000);const out=await runCodeScan(b.files,{profileId:String(b.profile||'generic')});
         try{audit.record('portal.scan_code',{org:orgId,ok:out.ok,findings:out.summary&&out.summary.count})}catch{}
         return reply(res,out.ok?200:400,out);}
+      if(pathname==='/api/portal/ownership'&&req.method==='GET'){ // v0.690: domains this client has verified
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        return reply(res,200,{domains:ownershipStore.list((ctx.user&&ctx.user.orgId)||'default')});}
+      if(pathname==='/api/portal/ownership/start'&&req.method==='POST'){
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        const b=await bodyJson(req,2000);const r=ownershipStore.issue((ctx.user&&ctx.user.orgId)||'default',b.domain);
+        try{audit.record('portal.ownership_start',{org:(ctx.user&&ctx.user.orgId),ok:r.ok})}catch{}
+        return reply(res,r.ok?200:400,r);}
+      if(pathname==='/api/portal/ownership/verify'&&req.method==='POST'){
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        if(!scanAllowed((ctx.user&&ctx.user.orgId)||'default'))return reply(res,429,{error:'Too many checks just now — please wait a minute and try again.'});
+        const b=await bodyJson(req,2000);const r=await ownershipStore.verify((ctx.user&&ctx.user.orgId)||'default',b.domain,{resolver:scanTxtResolver});
+        try{audit.record('portal.ownership_verify',{org:(ctx.user&&ctx.user.orgId),ok:r.ok,verified:!!r.verified})}catch{}
+        return reply(res,r.ok?200:400,r);}
+      if(pathname==='/api/portal/scan/exposure'&&req.method==='POST'){ // v0.690: ownership-gated exposure scan
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
+        if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
+        const b=await bodyJson(req,2000);
+        const out=await runExposureScan(b.url,{isVerified:d=>ownershipStore.isVerified(orgId,d),resolver:scanResolver});
+        try{audit.record('portal.scan_exposure',{org:orgId,ok:out.ok,exposed:out.exposed&&out.exposed.length})}catch{}
+        return reply(res,out.ok?200:(out.needsOwnership?403:400),out);}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         const snap=snapshotStore.get(orgId); // v0.606: hosted renders the report from the published snapshot

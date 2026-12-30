@@ -62,6 +62,14 @@
       <textarea id="scanCodeBody" rows="5" placeholder="Paste source code to scan for vulnerabilities…"></textarea>
       <div class="portal-form-row"><button id="scanCodeBtn" type="button" class="btn secondary">Scan code</button></div>
     </details>
+    <details class="portal-scan-code" id="exposurePanel">
+      <summary>Deep exposure scan (your verified domains only)</summary>
+      <p class="tcl-small-note">Checks your site isn't publicly serving secrets like <code>.env</code>, <code>.git/config</code> or database backups. You must first prove you control the domain by adding one DNS TXT record — the scan only runs against domains you've verified.</p>
+      <input id="ownDomain" type="text" autocomplete="off" spellcheck="false" placeholder="your-domain.com">
+      <div class="portal-form-row"><button id="ownStartBtn" type="button" class="btn secondary">Get TXT record</button><button id="ownVerifyBtn" type="button" class="btn secondary">Verify</button><button id="exposureBtn" type="button" class="btn secondary">Run exposure scan</button></div>
+      <div id="ownRecord" class="tcl-small-note"></div>
+      <div id="ownMsg" class="tcl-small-note" aria-live="polite"></div>
+    </details>
     <div id="scanResult" class="portal-apps" aria-live="polite"></div>
   </section>
   <section class="portal-requests">
