@@ -41,6 +41,7 @@
   await loadRequests();
   await loadActions();
   await loadTeam();
+  await loadPlans();
  }
  function actKind(s){return s==='approved'||s==='done'?'PASS':s==='rejected'?'FAIL':'WARN';}
  function renderActions(list){
@@ -185,6 +186,39 @@
   try{const r=await fetch('/api/portal/scan/code',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({files:{[name]:body}})});
    const j=await r.json().catch(()=>({}));if(j&&j.ok)renderCodeScan(j);else $('scanMsg').textContent=(j&&j.error)||'Scan failed.';
   }catch{$('scanMsg').textContent='Could not scan right now.';}});
+ // ---- v0.702 plans + paywall ----
+ async function loadPlans(){
+  try{const d=await (await fetch('/api/portal/plans')).json();renderPlans(d);}catch{}
+ }
+ function renderPlans(d){
+  const cur=$('planCurrent'),list=$('planList');if(!cur||!list)return;
+  const sub=d.subscription||{},names={free:'Free',starter:'Starter',pro:'Pro'};
+  let line='You\u2019re on the '+(names[d.current]||d.current)+' plan.';
+  if(sub.status==='pending')line+=' An upgrade to '+(names[sub.requestedPlan]||sub.requestedPlan)+' is pending payment confirmation.';
+  if(d.usage&&d.usage.limit!=null)line+=' Scans this month: '+d.usage.used+' of '+d.usage.limit+'.';
+  else if(d.current!=='free')line+=' Unlimited scans.';
+  cur.textContent=line;
+  list.replaceChildren();
+  for(const p of (d.plans||[])){
+   const li=document.createElement('div');li.className='portal-app-row';
+   const t=document.createElement('strong');t.textContent=p.name+(p.priceUSD>0?(' — $'+p.priceUSD+'/mo'):' — free');li.appendChild(t);
+   const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' '+p.blurb;li.appendChild(s);
+   if(p.priceUSD>0&&d.current!==p.id){const b=document.createElement('button');b.className='btn secondary';b.textContent=(sub.status==='pending'&&sub.requestedPlan===p.id)?'Awaiting payment':'Upgrade';
+    b.addEventListener('click',()=>upgrade(p.id));li.appendChild(b);}
+   list.appendChild(li);
+  }
+ }
+ async function upgrade(planId){
+  $('planMsg').textContent='Setting up checkout…';
+  try{const r=await fetch('/api/portal/billing/upgrade',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({planId})});
+   const j=await r.json().catch(()=>({}));
+   if(j&&j.ok){
+    if(j.checkoutUrl){window.open(j.checkoutUrl,'_blank','noopener');$('planMsg').textContent='Opened PayPal checkout (ref '+j.orderRef+'). After you pay, we\u2019ll confirm and switch your plan on — usually within a day.';}
+    else $('planMsg').textContent='Upgrade requested (ref '+j.orderRef+'). We\u2019ll be in touch to arrange payment.';
+    loadPlans();
+   }else $('planMsg').textContent=(j&&j.error)||'Could not start the upgrade.';
+  }catch{$('planMsg').textContent='Could not start the upgrade right now.';}
+ }
  // ---- v0.690 domain-ownership verification + exposure scan ----
  function renderExposure(r){
   const box=$('scanResult');box.replaceChildren();$('ownMsg').textContent='';

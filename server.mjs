@@ -51,6 +51,7 @@ import {openClientActions,validateActionRequest,buildActionRequest,ACTION_TYPES}
 import {runSiteScan,runCodeScan,scanEntitled} from './src/phase607-client-scan.mjs';
 import {enrichSiteScan} from './src/phase631-deep-scan.mjs';
 import {createOwnershipStore,runExposureScan} from './src/phase643-client-ownership.mjs';
+import {openBilling,PLANS,getPlan} from './src/phase655-billing.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -463,6 +464,22 @@ const writeScanEntitlements=o=>{fs.mkdirSync(PRIVATE,{recursive:true});fs.writeF
 const scanResolver=async host=>{const r=await dns.promises.lookup(host,{all:true});return r.map(x=>({address:x.address}));};
 const scanTxtResolver=async name=>dns.promises.resolveTxt(name); // v0.690: TXT lookups for domain-ownership verification
 const ownershipStore=createOwnershipStore(path.join(PRIVATE,'ownership')); // v0.690: per-org verified-domain store
+const billing=openBilling({dir:path.join(PRIVATE,'billing'),ownerEmail:process.env.TCL_PAYPAL_EMAIL||''}); // v0.702: plans + subscriptions (PayPal receiver from env)
+// v0.702: lightweight persisted monthly scan usage (per org, per YYYY-MM) for plan quotas.
+const SCAN_USAGE_FILE=path.join(PRIVATE,'scan-usage.json');
+const ym=(d=new Date())=>d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0');
+function scanUsageLoad(){try{return JSON.parse(fs.readFileSync(SCAN_USAGE_FILE,'utf8'))||{}}catch{return {}}}
+function scanUsageCount(org){return (scanUsageLoad()[String(org)+':'+ym()])||0;}
+function scanUsageBump(org){const u=scanUsageLoad(),k=String(org)+':'+ym();u[k]=(u[k]||0)+1;try{fs.writeFileSync(SCAN_USAGE_FILE,JSON.stringify(u));}catch{}return u[k];}
+/** v0.702: is this org allowed to scan, and is it within its monthly plan allowance? */
+function scanGate(orgId){
+ const snap=snapshotStore.get(orgId);
+ const entitled=scanEntitled(snap)||billing.scanEnabledFor(orgId);
+ if(!entitled)return {ok:false,code:403,error:'Security scanning is not included in your plan. Upgrade to enable it.'};
+ const limit=billing.scanEnabledFor(orgId)?billing.monthlyLimitFor(orgId):null; // owner-granted (snapshot) scans are unmetered
+ if(limit!=null&&scanUsageCount(orgId)>=limit)return {ok:false,code:429,error:'You\u2019ve used all '+limit+' scans on your plan this month. Upgrade for more.'};
+ return {ok:true,limit};
+}
 const signups=openSignups({dir:path.join(PRIVATE,'client-signups')}); // v0.654: self-service signups
 const signupThrottle=new Map(); // per-remote signup rate limit
 const signupAllowed=ip=>{const n=Date.now(),w=signupThrottle.get(ip)||[];const recent=w.filter(t=>n-t<3600000);if(recent.length>=5)return false;recent.push(n);signupThrottle.set(ip,recent);return true;};
@@ -716,8 +733,9 @@ async function handlerInner(req,res){
           signups.applyDecisionStatus(d.id,'rejected');
         }
       }
+      if(Array.isArray(body.billingDecisions))for(const d of body.billingDecisions)billing.applyDecision(d); // v0.702: activate/clear plans
       try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length,decisions:appliedDecisions})}catch{}
-      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll()}});
+      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll(),billing:billing.inboxAll()}});
     }
     // v0.654: public self-service signup — creates a PENDING (disabled) client account + workspace; owner activates later.
     if(pathname==='/api/portal/signup'&&req.method==='POST'){
@@ -791,8 +809,9 @@ async function handlerInner(req,res){
       // v0.330: performance view (owner/admin) and cache clear (owner).
       // v0.534: client portal — read-only, strictly scoped to the caller's OWN orgId (never a query param).
       if(pathname==='/api/portal'&&req.method==='GET'){
-        const snap=snapshotStore.get((ctx.user&&ctx.user.orgId)||'default'); // v0.606: hosted serves the published snapshot
-        if(snap)return reply(res,200,portalFromSnapshot(snap,{user:ctx.user}));
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        const snap=snapshotStore.get(orgId); // v0.606: hosted serves the published snapshot
+        if(snap){const p=portalFromSnapshot(snap,{user:ctx.user});p.scanEnabled=p.scanEnabled||billing.scanEnabledFor(orgId);return reply(res,200,p);} // v0.702: an active paid plan enables scanning
         return reply(res,200,buildClientPortal({user:ctx.user,orgs:commercial.orgs(),projects:pipeProxy.list(),health:await platformHealth().catch(()=>null)}));}
       // v0.582: client team management — a client manages client users in their OWN workspace only (role/org forced server-side).
       if(pathname==='/api/portal/team'&&req.method==='GET'){
@@ -843,18 +862,20 @@ async function handlerInner(req,res){
       if(pathname==='/api/portal/scan/site'&&req.method==='POST'){
         if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
-        if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
+        {const g=scanGate(orgId);if(!g.ok)return reply(res,g.code,{error:g.error});}
         if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
         const b=await bodyJson(req,2000);let out=await runSiteScan(b.url,{resolver:scanResolver});
         if(out.ok&&b.deep!==false){try{out=await enrichSiteScan(out)}catch{}} // v0.678: TLS + DNS/email + remediation plan
+        if(out.ok)scanUsageBump(orgId);
         try{audit.record('portal.scan_site',{org:orgId,ok:out.ok,grade:out.grade||null,deep:!!out.sections})}catch{}
         return reply(res,out.ok?200:400,out);}
       if(pathname==='/api/portal/scan/code'&&req.method==='POST'){
         if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
-        if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
+        {const g=scanGate(orgId);if(!g.ok)return reply(res,g.code,{error:g.error});}
         if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
         const b=await bodyJson(req,2_000_000);const out=await runCodeScan(b.files,{profileId:String(b.profile||'generic')});
+        if(out.ok)scanUsageBump(orgId);
         try{audit.record('portal.scan_code',{org:orgId,ok:out.ok,findings:out.summary&&out.summary.count})}catch{}
         return reply(res,out.ok?200:400,out);}
       if(pathname==='/api/portal/ownership'&&req.method==='GET'){ // v0.690: domains this client has verified
@@ -874,12 +895,23 @@ async function handlerInner(req,res){
       if(pathname==='/api/portal/scan/exposure'&&req.method==='POST'){ // v0.690: ownership-gated exposure scan
         if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
-        if(!scanEntitled(snapshotStore.get(orgId)))return reply(res,403,{error:'Security scanning is not included in your plan. Contact us to enable it.'});
+        {const g=scanGate(orgId);if(!g.ok)return reply(res,g.code,{error:g.error});}
         if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
         const b=await bodyJson(req,2000);
         const out=await runExposureScan(b.url,{isVerified:d=>ownershipStore.isVerified(orgId,d),resolver:scanResolver});
+        if(out.ok)scanUsageBump(orgId);
         try{audit.record('portal.scan_exposure',{org:orgId,ok:out.ok,exposed:out.exposed&&out.exposed.length})}catch{}
         return reply(res,out.ok?200:(out.needsOwnership?403:400),out);}
+      if(pathname==='/api/portal/plans'&&req.method==='GET'){ // v0.702: plans + this client's subscription
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        return reply(res,200,{plans:PLANS,subscription:billing.get(orgId),current:billing.currentPlan(orgId).id,
+          usage:{used:scanUsageCount(orgId),limit:billing.monthlyLimitFor(orgId)}});}
+      if(pathname==='/api/portal/billing/upgrade'&&req.method==='POST'){ // v0.702: request a paid plan → PayPal checkout
+        if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';const b=await bodyJson(req,2000);
+        const r=billing.requestUpgrade(orgId,b.planId);
+        try{audit.record('portal.billing_upgrade',{org:orgId,ok:r.ok,plan:r.planId})}catch{}
+        return reply(res,r.ok?200:400,r);}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         const snap=snapshotStore.get(orgId); // v0.606: hosted renders the report from the published snapshot
@@ -910,21 +942,23 @@ async function handlerInner(req,res){
         if(!targets.length)return reply(res,400,{error:'No client workspace to publish.'});
         const decisions=clientActions.decisionsToSync(); // v0.618: carry the owner's approvals/rejections up (idempotent)
         const signupDecisions=signups.decisionsToSync(); // v0.654: carry signup activations/rejections up
+        const billingDecisions=billing.decisionsToSync(); // v0.702: carry plan activations/rejections up
         const ent=readScanEntitlements(); // v0.642: per-workspace scanning entitlement
-        const results=[];let pulled=0,pulledSignups=0;
+        const results=[];let pulled=0,pulledSignups=0,pulledBilling=0;
         for(const org of targets){
           const members=identity.list().filter(u=>u.role==='client'&&(u.orgId||'default')===org.id&&!u.disabled).map(u=>({username:u.username,displayName:u.displayName}));
           const requests=clientRequests.listForOrg(org.id);
           const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members,scanEnabled:!!ent[org.id]});
-          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions,signupDecisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
+          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions,signupDecisions,billingDecisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
           if(r.ok&&r.inbox){
             if(Array.isArray(r.inbox.actions))pulled+=clientActions.mergeInbox(r.inbox.actions).added; // pull queued client actions
             if(Array.isArray(r.inbox.signups))pulledSignups+=signups.mergeInbox(r.inbox.signups).added; // pull new customer signups
+            if(Array.isArray(r.inbox.billing))pulledBilling+=billing.mergeInbox(r.inbox.billing).added; // pull plan upgrade requests
           }
           results.push({orgId:org.id,name:org.name,ok:r.ok,status:r.status,apps:snap.appCount,provisioned:r.provisioned||[],error:r.error||null});
         }
-        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled,pulledSignups};writePublishStatus(status);
-        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled,pulledSignups})}catch{}
+        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled,pulledSignups,pulledBilling};writePublishStatus(status);
+        try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled,pulledSignups,pulledBilling})}catch{}
         return reply(res,200,status);}
       // v0.654: owner reviews self-service signups (pulled in on publish) and activates or rejects them.
       if(pathname==='/api/admin/signups'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
@@ -936,6 +970,16 @@ async function handlerInner(req,res){
         if(out.error)return reply(res,404,{error:out.error});
         try{audit.record('signup.decided',{id:b.id,decision:map[decision],scan:!!b.scan})}catch{}
         return reply(res,200,{ok:true,signup:out.signup,note:'Publish to apply this on the client portal.'});}
+      // v0.702: owner reviews plan upgrade requests (pulled on publish), confirms PayPal payment, and activates.
+      if(pathname==='/api/admin/billing'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'});
+        return reply(res,200,{subscriptions:billing.listAll(),counts:billing.counts(),plans:PLANS});}
+      if(pathname==='/api/admin/billing/decision'&&req.method==='POST'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
+        const b=await bodyJson(req,2000);const decision=String(b.decision||'');const map={activate:'active',reject:'rejected'};
+        if(!map[decision])return reply(res,400,{error:'Decision must be activate or reject.'});
+        const out=billing.setStatus(String(b.orgId||''),map[decision],{by:ctx.user.username});
+        if(out.error)return reply(res,404,{error:out.error});
+        try{audit.record('billing.decided',{org:b.orgId,decision:map[decision]})}catch{}
+        return reply(res,200,{ok:true,subscription:out.subscription,note:'Publish to apply this on the client portal.'});}
       // v0.642: owner sets which client workspaces have the security-scanning plan feature (synced on publish).
       if(pathname==='/api/admin/scan-entitlements'&&req.method==='GET'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
         return reply(res,200,{entitlements:readScanEntitlements()});}
