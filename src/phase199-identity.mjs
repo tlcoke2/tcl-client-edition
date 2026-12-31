@@ -187,6 +187,8 @@ export function openIdentity(privateDir,{now=()=>Date.now(),platform=process.pla
  function resetPassword(userId,{actorRole}){const u=byId(userId);if(u.role==='owner'&&actorRole!=='owner')throw hold('Only an owner can reset an owner.',403);
   const pw=tempPassword();u.passwordHash=hashPassword(pw);u.mustChangePassword=true;u.failed=0;u.lockedUntil=0;u.passwordChangedAt=new Date(now()).toISOString();u.trustedDevices=[];save();return {user:publicUser(u),temporaryPassword:pw}}
  function resetMfa(userId,{actorRole}){const u=byId(userId);if(u.role==='owner'&&actorRole!=='owner')throw hold('Only an owner can reset an owner.',403);u.mfa=null;u.recoveryCodes=[];delete u.mfaPending;u.trustedDevices=[];save();return publicUser(u)}
+ /** v0.714: clear a lockout (and failed-attempt counter) WITHOUT changing the password — for an account locked out by repeated failures. */
+ function unlock(userId){const u=byId(userId);u.failed=0;u.lockedUntil=0;save();return publicUser(u)}
  function deleteUser(userId,{actorRole,actorId}){const u=byId(userId);if(userId===actorId)throw hold('You cannot delete your own account.',409);if(u.role==='owner'&&actorRole!=='owner')throw hold('Only an owner can delete an owner.',403);
   guardOwner(u,true);state.users=state.users.filter(x=>x.id!==userId);for(const m of Object.values(state.projectAccess))delete m[userId];save();return {deleted:u.username}}
  /** Break-glass: someone with the local access token (i.e. file access to .private on this PC). */
@@ -232,7 +234,7 @@ export function openIdentity(privateDir,{now=()=>Date.now(),platform=process.pla
   fs.renameSync(pending,target);fs.renameSync(file+'.new',file);key=nk;fs.rmSync(path.join(dir,'key.previous'),{force:true});
   return {store:'identity',protection,rotatedAt:new Date(now()).toISOString()};
  }
- return {status,createUser,authenticate,verifyMfa,beginMfa,confirmMfa,regenerateRecoveryCodes,changePassword,updateUser,resetPassword,resetMfa,deleteUser,recoverOwner,
+ return {status,createUser,authenticate,verifyMfa,beginMfa,confirmMfa,regenerateRecoveryCodes,changePassword,updateUser,resetPassword,resetMfa,unlock,deleteUser,recoverOwner,
   setPolicies,grantProject,projectRole,forgetProject,rotateKey,mfaRequired,trustDevice,checkTrustedDevice,listDevices,revokeDevices,
   user:id=>{const u=state.users.find(x=>x.id===id);return u?publicUser(u):null},list:()=>state.users.map(publicUser),policies:()=>({...state.policies}),
   projectAccess:id=>({...(state.projectAccess[id]||{})}),protection:()=>protection,

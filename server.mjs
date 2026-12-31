@@ -52,6 +52,7 @@ import {runSiteScan,runCodeScan,scanEntitled} from './src/phase607-client-scan.m
 import {enrichSiteScan} from './src/phase631-deep-scan.mjs';
 import {createOwnershipStore,runExposureScan} from './src/phase643-client-ownership.mjs';
 import {openBilling,PLANS,getPlan} from './src/phase655-billing.mjs';
+import {openAccountRecovery,rosterFromIdentity,applyAccountDecision} from './src/phase667-account-recovery.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -465,6 +466,7 @@ const scanResolver=async host=>{const r=await dns.promises.lookup(host,{all:true
 const scanTxtResolver=async name=>dns.promises.resolveTxt(name); // v0.690: TXT lookups for domain-ownership verification
 const ownershipStore=createOwnershipStore(path.join(PRIVATE,'ownership')); // v0.690: per-org verified-domain store
 const billing=openBilling({dir:path.join(PRIVATE,'billing'),ownerEmail:process.env.TCL_PAYPAL_EMAIL||''}); // v0.702: plans + subscriptions (PayPal receiver from env)
+const accountRecovery=openAccountRecovery({dir:path.join(PRIVATE,'account-recovery')}); // v0.714: owner-driven client account recovery
 // v0.702: lightweight persisted monthly scan usage (per org, per YYYY-MM) for plan quotas.
 const SCAN_USAGE_FILE=path.join(PRIVATE,'scan-usage.json');
 const ym=(d=new Date())=>d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0');
@@ -734,8 +736,10 @@ async function handlerInner(req,res){
         }
       }
       if(Array.isArray(body.billingDecisions))for(const d of body.billingDecisions)billing.applyDecision(d); // v0.702: activate/clear plans
-      try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length,decisions:appliedDecisions})}catch{}
-      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll(),billing:billing.inboxAll()}});
+      const accountResults=[]; // v0.714: apply owner account-recovery actions (reset/unlock/disable/enable) and return results
+      if(Array.isArray(body.accountDecisions))for(const d of body.accountDecisions){if(d&&(d.orgId||'default')===v.snapshot.orgId)accountResults.push(applyAccountDecision(identity,d));}
+      try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length,decisions:appliedDecisions,accountActions:accountResults.length})}catch{}
+      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll(),billing:billing.inboxAll(),clients:rosterFromIdentity(identity,v.snapshot.orgId),accountResults}});
     }
     // v0.654: public self-service signup — creates a PENDING (disabled) client account + workspace; owner activates later.
     if(pathname==='/api/portal/signup'&&req.method==='POST'){
@@ -944,20 +948,24 @@ async function handlerInner(req,res){
         const signupDecisions=signups.decisionsToSync(); // v0.654: carry signup activations/rejections up
         const billingDecisions=billing.decisionsToSync(); // v0.702: carry plan activations/rejections up
         const ent=readScanEntitlements(); // v0.642: per-workspace scanning entitlement
-        const results=[];let pulled=0,pulledSignups=0,pulledBilling=0;
+        const results=[];let pulled=0,pulledSignups=0,pulledBilling=0;const accountResultsAll=[];
         for(const org of targets){
           const members=identity.list().filter(u=>u.role==='client'&&(u.orgId||'default')===org.id&&!u.disabled).map(u=>({username:u.username,displayName:u.displayName}));
           const requests=clientRequests.listForOrg(org.id);
           const snap=buildSnapshot({orgId:org.id,org,projects,health,requests,members,scanEnabled:!!ent[org.id]});
-          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions,signupDecisions,billingDecisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
+          const accountDecisions=accountRecovery.toSync(org.id); // v0.714: carry account-recovery actions up
+          let r;try{r=await publishSnapshot({endpoint:c.endpoint,token:c.token,snapshot:snap,actionDecisions:decisions,signupDecisions,billingDecisions,accountDecisions});}catch(e){r={ok:false,status:0,error:String(e&&e.message||e),provisioned:[],inbox:{actions:[]}};}
           if(r.ok&&r.inbox){
             if(Array.isArray(r.inbox.actions))pulled+=clientActions.mergeInbox(r.inbox.actions).added; // pull queued client actions
             if(Array.isArray(r.inbox.signups))pulledSignups+=signups.mergeInbox(r.inbox.signups).added; // pull new customer signups
             if(Array.isArray(r.inbox.billing))pulledBilling+=billing.mergeInbox(r.inbox.billing).added; // pull plan upgrade requests
+            if(Array.isArray(r.inbox.clients))accountRecovery.saveRoster(org.id,r.inbox.clients); // v0.714: refresh client roster
+            if(Array.isArray(r.inbox.accountResults)&&r.inbox.accountResults.length){accountRecovery.recordResults(r.inbox.accountResults);accountResultsAll.push(...r.inbox.accountResults);}
+            if(accountDecisions.length)accountRecovery.clearSynced(org.id); // actions applied this round
           }
           results.push({orgId:org.id,name:org.name,ok:r.ok,status:r.status,apps:snap.appCount,provisioned:r.provisioned||[],error:r.error||null});
         }
-        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled,pulledSignups,pulledBilling};writePublishStatus(status);
+        const status={at:new Date().toISOString(),by:ctx.user.username,results,pulledActions:pulled,pulledSignups,pulledBilling,accountResults:accountResultsAll};writePublishStatus(status);
         try{audit.record('publish.ran',{orgs:results.length,ok:results.filter(r=>r.ok).length,pulledActions:pulled,pulledSignups,pulledBilling})}catch{}
         return reply(res,200,status);}
       // v0.654: owner reviews self-service signups (pulled in on publish) and activates or rejects them.
@@ -980,6 +988,14 @@ async function handlerInner(req,res){
         if(out.error)return reply(res,404,{error:out.error});
         try{audit.record('billing.decided',{org:b.orgId,decision:map[decision]})}catch{}
         return reply(res,200,{ok:true,subscription:out.subscription,note:'Publish to apply this on the client portal.'});}
+      // v0.714: owner recovers client accounts (roster pulled on publish; reset/unlock/disable/enable ride up on the next publish).
+      if(pathname==='/api/admin/client-accounts'&&req.method==='GET'){if(!can(ctx.user.role,'admin.users'))return reply(res,403,{error:'Administrators only.'});
+        return reply(res,200,{clients:accountRecovery.rosterAll(),pending:accountRecovery.pending(),results:accountRecovery.recentResults()});}
+      if(pathname==='/api/admin/client-accounts/action'&&req.method==='POST'){if(!can(ctx.user.role,'admin.users'))return reply(res,403,{error:'Administrators only.'});
+        const b=await bodyJson(req,2000);const r=accountRecovery.queueAction({username:String(b.username||''),orgId:String(b.orgId||'default'),action:String(b.action||'')});
+        if(!r.ok)return reply(res,400,{error:r.error});
+        try{audit.record('account.action_queued',{username:b.username,action:b.action})}catch{}
+        return reply(res,200,{ok:true,note:'Queued — publish to apply it on the client portal. A reset returns a temporary password here after publishing.'});}
       // v0.642: owner sets which client workspaces have the security-scanning plan feature (synced on publish).
       if(pathname==='/api/admin/scan-entitlements'&&req.method==='GET'){if(!can(ctx.user.role,'admin.settings'))return reply(res,403,{error:'Administrators only.'});
         return reply(res,200,{entitlements:readScanEntitlements()});}

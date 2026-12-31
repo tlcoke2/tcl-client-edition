@@ -113,11 +113,11 @@ export function createSnapshotStore(dir,{fsImpl=fs}={}){
 
 /** Publish one snapshot (plus the owner's action decisions) to a hosted endpoint's /api/ingest, and
  *  return the hosted inbox of queued client actions. fetchImpl injectable. */
-export async function publishSnapshot({endpoint,token,snapshot,actionDecisions=[],signupDecisions=[],billingDecisions=[]},{fetchImpl=null}={}){
+export async function publishSnapshot({endpoint,token,snapshot,actionDecisions=[],signupDecisions=[],billingDecisions=[],accountDecisions=[]},{fetchImpl=null}={}){
  const f=fetchImpl||globalThis.fetch;
  if(typeof f!=='function')throw new Error('No fetch implementation available.');
  const url=String(endpoint||'').replace(/\/+$/,'')+'/api/ingest';
- const payload={...snapshot,actionDecisions:Array.isArray(actionDecisions)?actionDecisions:[],signupDecisions:Array.isArray(signupDecisions)?signupDecisions:[],billingDecisions:Array.isArray(billingDecisions)?billingDecisions:[]};
+ const payload={...snapshot,actionDecisions:Array.isArray(actionDecisions)?actionDecisions:[],signupDecisions:Array.isArray(signupDecisions)?signupDecisions:[],billingDecisions:Array.isArray(billingDecisions)?billingDecisions:[],accountDecisions:Array.isArray(accountDecisions)?accountDecisions:[]};
  const res=await f(url,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+String(token||''),'x-tcl-action':'1'},body:JSON.stringify(payload)});
  let data=null;try{data=await res.json();}catch{}
  return {ok:!!res.ok,status:res.status||0,provisioned:(data&&data.provisioned)||[],inbox:(data&&data.inbox)||{actions:[]},error:res.ok?null:((data&&data.error)||('HTTP '+(res.status||0)))};
