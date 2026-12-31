@@ -53,7 +53,7 @@ import {enrichSiteScan} from './src/phase631-deep-scan.mjs';
 import {createOwnershipStore,runExposureScan} from './src/phase643-client-ownership.mjs';
 import {openBilling,PLANS,getPlan} from './src/phase655-billing.mjs';
 import {openAccountRecovery,rosterAllFromIdentity,applyAccountDecision} from './src/phase667-account-recovery.mjs';
-import {createScanHistory,runScheduledReScans,targetOf} from './src/phase679-scan-history.mjs';
+import {createScanHistory,runScheduledReScans,targetOf,openOwnerDigest} from './src/phase679-scan-history.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -469,6 +469,8 @@ const ownershipStore=createOwnershipStore(path.join(PRIVATE,'ownership')); // v0
 const billing=openBilling({dir:path.join(PRIVATE,'billing'),ownerEmail:process.env.TCL_PAYPAL_EMAIL||''}); // v0.702: plans + subscriptions (PayPal receiver from env)
 const accountRecovery=openAccountRecovery({dir:path.join(PRIVATE,'account-recovery')}); // v0.714: owner-driven client account recovery
 const scanHistory=createScanHistory(path.join(PRIVATE,'scan-history')); // v0.738: per-domain scan history + change alerts
+const ownerDigest=openOwnerDigest({dir:path.join(PRIVATE,'owner-digest')}); // v0.750: owner's pulled client-alert digest
+const SUPPORT_CONTACT=String(process.env.TCL_SUPPORT_CONTACT||'').slice(0,200); // v0.750: how clients reach the admin for payment
 // v0.702: lightweight persisted monthly scan usage (per org, per YYYY-MM) for plan quotas.
 const SCAN_USAGE_FILE=path.join(PRIVATE,'scan-usage.json');
 const ym=(d=new Date())=>d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0');
@@ -741,7 +743,7 @@ async function handlerInner(req,res){
       const accountResults=[]; // v0.714/726: apply owner account-recovery actions (decisions carry their own orgId; the box is one tenant-set)
       if(Array.isArray(body.accountDecisions))for(const d of body.accountDecisions){if(d&&d.username)accountResults.push(applyAccountDecision(identity,d));}
       try{audit.record('ingest.received',{org:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned:provisioned.length,decisions:appliedDecisions,accountActions:accountResults.length})}catch{}
-      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll(),billing:billing.inboxAll(),clients:rosterAllFromIdentity(identity),accountResults}});
+      return reply(res,200,{ok:true,orgId:v.snapshot.orgId,apps:v.snapshot.appCount,provisioned,inbox:{actions:clientActions.inboxForOrg(v.snapshot.orgId),signups:signups.inboxAll(),billing:billing.inboxAll(),clients:rosterAllFromIdentity(identity),accountResults,alertDigest:scanHistory.digest()}});
     }
     // v0.654: public self-service signup — creates a PENDING (disabled) client account + workspace; owner activates later.
     if(pathname==='/api/portal/signup'&&req.method==='POST'){
@@ -916,11 +918,11 @@ async function handlerInner(req,res){
       if(pathname==='/api/portal/plans'&&req.method==='GET'){ // v0.702: plans + this client's subscription
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         return reply(res,200,{plans:PLANS,subscription:billing.get(orgId),current:billing.currentPlan(orgId).id,
-          usage:{used:scanUsageCount(orgId),limit:billing.monthlyLimitFor(orgId)}});}
-      if(pathname==='/api/portal/billing/upgrade'&&req.method==='POST'){ // v0.702: request a paid plan → PayPal checkout
+          usage:{used:scanUsageCount(orgId),limit:billing.monthlyLimitFor(orgId)},supportContact:SUPPORT_CONTACT||null});}
+      if(pathname==='/api/portal/billing/upgrade'&&req.method==='POST'){ // v0.702/750: request a paid plan → PayPal checkout, or ask the admin for a payment link
         if(!can(ctx.user.role,'portal.request'))return reply(res,403,{error:'Not permitted.'});
         const orgId=(ctx.user&&ctx.user.orgId)||'default';const b=await bodyJson(req,2000);
-        const r=billing.requestUpgrade(orgId,b.planId);
+        const r=billing.requestUpgrade(orgId,b.planId,{note:b.note,contact:b.contact});
         try{audit.record('portal.billing_upgrade',{org:orgId,ok:r.ok,plan:r.planId})}catch{}
         return reply(res,r.ok?200:400,r);}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
@@ -968,6 +970,7 @@ async function handlerInner(req,res){
             if(Array.isArray(r.inbox.signups))pulledSignups+=signups.mergeInbox(r.inbox.signups).added; // pull new customer signups
             if(Array.isArray(r.inbox.billing))pulledBilling+=billing.mergeInbox(r.inbox.billing).added; // pull plan upgrade requests
             if(Array.isArray(r.inbox.clients))accountRecovery.saveRoster(r.inbox.clients); // v0.726: refresh the whole-box client roster
+            if(Array.isArray(r.inbox.alertDigest))ownerDigest.save(r.inbox.alertDigest); // v0.750: pull client security-alert digest
             if(Array.isArray(r.inbox.accountResults)&&r.inbox.accountResults.length){accountRecovery.recordResults(r.inbox.accountResults);accountResultsAll.push(...r.inbox.accountResults);}
             if(accountDecisions.length)accountActionsSent=true; // actions applied this round
           }
@@ -997,6 +1000,8 @@ async function handlerInner(req,res){
         if(out.error)return reply(res,404,{error:out.error});
         try{audit.record('billing.decided',{org:b.orgId,decision:map[decision]})}catch{}
         return reply(res,200,{ok:true,subscription:out.subscription,note:'Publish to apply this on the client portal.'});}
+      if(pathname==='/api/admin/alert-digest'&&req.method==='GET'){if(!can(ctx.user.role,'admin.view'))return reply(res,403,{error:'Administrators only.'}); // v0.750
+        return reply(res,200,ownerDigest.get());}
       // v0.714: owner recovers client accounts (roster pulled on publish; reset/unlock/disable/enable ride up on the next publish).
       if(pathname==='/api/admin/client-accounts'&&req.method==='GET'){if(!can(ctx.user.role,'admin.users'))return reply(res,403,{error:'Administrators only.'});
         return reply(res,200,{clients:accountRecovery.rosterAll(),pending:accountRecovery.pending(),results:accountRecovery.recentResults()});}

@@ -63,6 +63,20 @@ export function createScanHistory(dir,{keep=20,maxAlerts=50,now=()=>Date.now()}=
   alerts(org){return load(alertFile,{})[String(org)]||[];},
   markRead(org){const all=load(alertFile,{});if(all[String(org)]){all[String(org)]=all[String(org)].map(a=>({...a,read:true}));save(alertFile,all);}},
   unreadCount(org){return (load(alertFile,{})[String(org)]||[]).filter(a=>!a.read).length;},
+  /** v0.750: a flat, recent-first digest of alerts across ALL orgs, for the owner's workbench. */
+  digest({perOrg=10,max=100}={}){const all=load(alertFile,{});const out=[];
+   for(const org of Object.keys(all))for(const a of (all[org]||[]).slice(0,perOrg))out.push({org,target:a.target,summary:a.summary,gradeDropped:!!a.gradeDropped,at:a.at});
+   return out.sort((x,y)=>String(y.at).localeCompare(String(x.at))).slice(0,max);},
+ };
+}
+
+/** Owner (local) side: store the alert digest pulled from the hosted box, for display in the workbench. */
+export function openOwnerDigest({dir},{now=()=>Date.now()}={}){
+ fs.mkdirSync(dir,{recursive:true});const file=path.join(dir,'alert-digest.json');
+ const load=()=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return {at:null,alerts:[]}}};
+ return {
+  save(alerts){writeFileAtomic(file,JSON.stringify({at:new Date(now()).toISOString(),alerts:(alerts||[]).slice(0,200).map(a=>({org:clip(a.org,40),target:clip(a.target,120),summary:clip(a.summary,300),gradeDropped:!!a.gradeDropped,at:a.at||null}))}));},
+  get(){return load();},
  };
 }
 

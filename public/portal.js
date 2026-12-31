@@ -226,21 +226,32 @@
    const li=document.createElement('div');li.className='portal-app-row';
    const t=document.createElement('strong');t.textContent=p.name+(p.priceUSD>0?(' — $'+p.priceUSD+'/mo'):' — free');li.appendChild(t);
    const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' '+p.blurb;li.appendChild(s);
-   if(p.priceUSD>0&&d.current!==p.id){const b=document.createElement('button');b.className='btn secondary';b.textContent=(sub.status==='pending'&&sub.requestedPlan===p.id)?'Awaiting payment':'Upgrade';
-    b.addEventListener('click',()=>upgrade(p.id));li.appendChild(b);}
+   if(p.priceUSD>0&&d.current!==p.id){
+    const pending=sub.status==='pending'&&sub.requestedPlan===p.id;
+    const b=document.createElement('button');b.className='btn primary';b.textContent=pending?'Awaiting payment':'Upgrade — pay online';
+    b.addEventListener('click',()=>upgrade(p.id,{}));li.appendChild(b);
+    const b2=document.createElement('button');b2.className='btn secondary';b2.textContent='Request a payment link / other method';
+    b2.addEventListener('click',()=>requestPayment(p.id,p.name));li.appendChild(b2);
+   }
    list.appendChild(li);
   }
+  if(d.supportContact){const p=document.createElement('p');p.className='tcl-small-note';p.textContent='Prefer another payment method, or need help? Contact us: '+d.supportContact;list.appendChild(p);}
  }
- async function upgrade(planId){
-  $('planMsg').textContent='Setting up checkout…';
-  try{const r=await fetch('/api/portal/billing/upgrade',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({planId})});
+ async function upgrade(planId,{note='',contact=''}={}){
+  $('planMsg').textContent=note?'Sending your request…':'Setting up checkout…';
+  try{const r=await fetch('/api/portal/billing/upgrade',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({planId,note,contact})});
    const j=await r.json().catch(()=>({}));
    if(j&&j.ok){
-    if(j.checkoutUrl){window.open(j.checkoutUrl,'_blank','noopener');$('planMsg').textContent='Opened PayPal checkout (ref '+j.orderRef+'). After you pay, we\u2019ll confirm and switch your plan on — usually within a day.';}
-    else $('planMsg').textContent='Upgrade requested (ref '+j.orderRef+'). We\u2019ll be in touch to arrange payment.';
+    if(j.checkoutUrl&&!note){window.open(j.checkoutUrl,'_blank','noopener');$('planMsg').textContent='Opened PayPal checkout (ref '+j.orderRef+'). After you pay, we\u2019ll confirm and switch your plan on — usually within a day.';}
+    else $('planMsg').textContent='Request sent (ref '+j.orderRef+'). The site administrator will send you a payment link or details'+(contact?' at '+contact:'')+' shortly.';
     loadPlans();
    }else $('planMsg').textContent=(j&&j.error)||'Could not start the upgrade.';
-  }catch{$('planMsg').textContent='Could not start the upgrade right now.';}
+  }catch{$('planMsg').textContent='Could not do that right now.';}
+ }
+ function requestPayment(planId,planName){
+  const method=prompt('How would you like to pay for the '+planName+' plan? (e.g. PayPal, bank transfer, card) — and where should we send the payment details? Enter an email or phone:');
+  if(method===null)return; // cancelled
+  upgrade(planId,{note:'Payment request for '+planName+'. Preferred method/notes: '+(method||'(not specified)'),contact:method||''});
  }
  // ---- v0.690 domain-ownership verification + exposure scan ----
  function renderExposure(r){
