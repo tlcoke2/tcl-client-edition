@@ -42,6 +42,7 @@
   await loadActions();
   await loadTeam();
   await loadPlans();
+  await loadAlerts();
  }
  function actKind(s){return s==='approved'||s==='done'?'PASS':s==='rejected'?'FAIL':'WARN';}
  function renderActions(list){
@@ -145,6 +146,15 @@
    ul.appendChild(li);}
   return ul;
  }
+ function renderDelta(box,d){ // v0.738: what changed since the last scan of this target
+  if(!d)return;const p=document.createElement('p');p.className='tcl-small-note';
+  if(d.first)p.textContent='First scan recorded — re-scan after you make changes to see what improved.';
+  else{const bits=[];if(d.resolved.length)bits.push(d.resolved.length+' fixed');if(d.added.length)bits.push(d.added.length+' new');
+   if(d.gradeDropped)bits.push('grade '+d.prevGrade+'→'+d.grade);
+   p.textContent='Since your last scan: '+(bits.length?bits.join(' · '):'no change')+'.';
+   p.appendChild(document.createTextNode(''));if(d.regressed)p.className='tcl-small-note tcl-alert';}
+  box.appendChild(p);
+ }
  function renderSiteScan(r){
   const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
   const h=document.createElement('p');h.appendChild(chip('Headers grade '+r.grade,r.grade==='A'?'PASS':r.grade==='B'?'WARN':'FAIL'));
@@ -160,6 +170,7 @@
   if(r.remediationPlan){const b=document.createElement('button');b.className='btn secondary';b.textContent='Download remediation plan';
    b.addEventListener('click',()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.remediationPlan],{type:'text/markdown'}));a.download='remediation-plan.md';a.click();});
    box.appendChild(b);}
+  renderDelta(box,r.sinceLast);
  }
  function renderCodeScan(r){
   const box=$('scanResult');box.replaceChildren();$('scanMsg').textContent='';
@@ -186,6 +197,18 @@
   try{const r=await fetch('/api/portal/scan/code',{method:'POST',headers:{'Content-Type':'application/json','X-TCL-Action':'1'},body:JSON.stringify({files:{[name]:body}})});
    const j=await r.json().catch(()=>({}));if(j&&j.ok)renderCodeScan(j);else $('scanMsg').textContent=(j&&j.error)||'Scan failed.';
   }catch{$('scanMsg').textContent='Could not scan right now.';}});
+ // ---- v0.738 security alerts from scheduled re-scans ----
+ async function loadAlerts(){
+  try{const d=await (await fetch('/api/portal/alerts')).json();const list=$('alertList');if(!list)return;
+   const alerts=d.alerts||[];show('portalAlerts',alerts.length>0);list.replaceChildren();
+   for(const a of alerts){const row=document.createElement('div');row.className='portal-app-row';
+    row.appendChild(chip(a.gradeDropped?'grade drop':'new issue','FAIL'));
+    const t=document.createElement('strong');t.textContent=' '+a.target;row.appendChild(t);
+    const s=document.createElement('span');s.className='tcl-small-note';s.textContent=' — '+a.summary+' ('+new Date(a.at).toLocaleDateString()+')';row.appendChild(s);
+    list.appendChild(row);}
+   if(d.unread>0){try{await fetch('/api/portal/alerts/read',{method:'POST',headers:{'X-TCL-Action':'1'}});}catch{}}
+  }catch{}
+ }
  // ---- v0.702 plans + paywall ----
  async function loadPlans(){
   try{const d=await (await fetch('/api/portal/plans')).json();renderPlans(d);}catch{}
@@ -225,6 +248,7 @@
   const h=document.createElement('p');h.appendChild(chip(r.exposed.length?(r.exposed.length+' exposed'):'None exposed',r.exposed.length?'FAIL':'PASS'));
   const sub=document.createElement('span');sub.className='tcl-small-note';sub.textContent=' '+r.url+' — '+r.checked+' sensitive paths checked';h.appendChild(sub);box.appendChild(h);
   box.appendChild(scanChecks(r.checks||[]));
+  renderDelta(box,r.sinceLast);
  }
  const asUrl=d=>/^https?:\/\//i.test(d)?d:('https://'+d);
  $('ownStartBtn')&&$('ownStartBtn').addEventListener('click',async()=>{

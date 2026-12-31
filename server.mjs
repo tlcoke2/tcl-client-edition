@@ -53,6 +53,7 @@ import {enrichSiteScan} from './src/phase631-deep-scan.mjs';
 import {createOwnershipStore,runExposureScan} from './src/phase643-client-ownership.mjs';
 import {openBilling,PLANS,getPlan} from './src/phase655-billing.mjs';
 import {openAccountRecovery,rosterAllFromIdentity,applyAccountDecision} from './src/phase667-account-recovery.mjs';
+import {createScanHistory,runScheduledReScans,targetOf} from './src/phase679-scan-history.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -467,6 +468,7 @@ const scanTxtResolver=async name=>dns.promises.resolveTxt(name); // v0.690: TXT 
 const ownershipStore=createOwnershipStore(path.join(PRIVATE,'ownership')); // v0.690: per-org verified-domain store
 const billing=openBilling({dir:path.join(PRIVATE,'billing'),ownerEmail:process.env.TCL_PAYPAL_EMAIL||''}); // v0.702: plans + subscriptions (PayPal receiver from env)
 const accountRecovery=openAccountRecovery({dir:path.join(PRIVATE,'account-recovery')}); // v0.714: owner-driven client account recovery
+const scanHistory=createScanHistory(path.join(PRIVATE,'scan-history')); // v0.738: per-domain scan history + change alerts
 // v0.702: lightweight persisted monthly scan usage (per org, per YYYY-MM) for plan quotas.
 const SCAN_USAGE_FILE=path.join(PRIVATE,'scan-usage.json');
 const ym=(d=new Date())=>d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0');
@@ -870,7 +872,7 @@ async function handlerInner(req,res){
         if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
         const b=await bodyJson(req,2000);let out=await runSiteScan(b.url,{resolver:scanResolver});
         if(out.ok&&b.deep!==false){try{out=await enrichSiteScan(out)}catch{}} // v0.678: TLS + DNS/email + remediation plan
-        if(out.ok)scanUsageBump(orgId);
+        if(out.ok){scanUsageBump(orgId);try{out.sinceLast=scanHistory.record(orgId,targetOf(out),out)}catch{}} // v0.738: record + diff vs last scan
         try{audit.record('portal.scan_site',{org:orgId,ok:out.ok,grade:out.grade||null,deep:!!out.sections})}catch{}
         return reply(res,out.ok?200:400,out);}
       if(pathname==='/api/portal/scan/code'&&req.method==='POST'){
@@ -903,9 +905,14 @@ async function handlerInner(req,res){
         if(!scanAllowed(orgId))return reply(res,429,{error:'Too many scans just now — please wait a minute and try again.'});
         const b=await bodyJson(req,2000);
         const out=await runExposureScan(b.url,{isVerified:d=>ownershipStore.isVerified(orgId,d),resolver:scanResolver});
-        if(out.ok)scanUsageBump(orgId);
+        if(out.ok){scanUsageBump(orgId);try{out.sinceLast=scanHistory.record(orgId,targetOf(out),out)}catch{}} // v0.738: record + diff
         try{audit.record('portal.scan_exposure',{org:orgId,ok:out.ok,exposed:out.exposed&&out.exposed.length})}catch{}
         return reply(res,out.ok?200:(out.needsOwnership?403:400),out);}
+      if(pathname==='/api/portal/alerts'&&req.method==='GET'){ // v0.738: change alerts from scheduled re-scans
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';
+        return reply(res,200,{alerts:scanHistory.alerts(orgId),unread:scanHistory.unreadCount(orgId)});}
+      if(pathname==='/api/portal/alerts/read'&&req.method==='POST'){
+        const orgId=(ctx.user&&ctx.user.orgId)||'default';scanHistory.markRead(orgId);return reply(res,200,{ok:true});}
       if(pathname==='/api/portal/plans'&&req.method==='GET'){ // v0.702: plans + this client's subscription
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         return reply(res,200,{plans:PLANS,subscription:billing.get(orgId),current:billing.currentPlan(orgId).id,
@@ -3435,6 +3442,18 @@ server.listen(PORT,HOST,()=>{
   if(knownLiveApps(PRIVATE))setTimeout(()=>{shipStudio().then(()=>appBackupsReady()).catch(e=>console.error("My Apps monitor not started:",e.message))},20_000).unref?.();
   console.log('Open local dashboard:',url);
   console.log('Local AI is default; optional OpenAI API advisory calls require separate explicit approval and API billing.\n');
+  // v0.738: hosted edition re-scans each verified + entitled client domain on a schedule and raises change alerts.
+  {const hrs=Number(process.env.TCL_RESCAN_HOURS||24);
+   if(EDITION==='client'&&hrs>0){
+    const scanSite=async url=>{let out=await runSiteScan(url,{resolver:scanResolver});if(out.ok){try{out=await enrichSiteScan(out)}catch{}}return out;};
+    const targets=()=>ownershipStore.listAllVerified().filter(t=>{try{return scanEntitled(snapshotStore.get(t.org))||billing.scanEnabledFor(t.org)}catch{return false}});
+    const tick=()=>runScheduledReScans({targets:targets(),scanSite,history:scanHistory})
+      .then(r=>{if(r.scanned)console.log('Scheduled re-scan:',r.scanned,'scanned,',r.alerted,'alert(s).');})
+      .catch(e=>console.error('Scheduled re-scan pass failed:',e.message));
+    setTimeout(tick,90_000).unref?.(); // first pass shortly after boot
+    setInterval(tick,hrs*3600_000).unref?.();
+    console.log('Scheduled re-scans every',hrs,'h for verified, entitled domains.');
+   }}
   // v0.522: one-step start — open the web UI automatically for an interactive start (use --no-open to suppress).
   if(shouldOpenUi({argv:process.argv,env:process.env,isTTY:process.stdout.isTTY})) {
     const {command,args}=openCommand(os.platform(),url);

@@ -52,6 +52,7 @@ export function createOwnershipStore(dir){
   },
   isVerified(org,domain){const d=normDomain(domain);if(!d)return false;const o=orgOf(load(),org);return !!(o[d]&&o[d].verified);},
   list(org){const o=orgOf(load(),org);return Object.entries(o).map(([d,v])=>({domain:d,verified:!!v.verified,verifiedAt:v.verifiedAt||null}));},
+  listAllVerified(){const all=load();const out=[];for(const org of Object.keys(all))for(const [d,v] of Object.entries(all[org]||{}))if(v&&v.verified)out.push({org,domain:d});return out;}, // v0.738: for scheduled re-scans
   remove(org,domain){const d=normDomain(domain);const all=load(),o=orgOf(all,org);delete o[d];save(all);return {ok:true};},
  };
 }
