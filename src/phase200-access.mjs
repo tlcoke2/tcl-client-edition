@@ -58,10 +58,10 @@ const RULES=[
  [/^\/api\/system$/,'GET','self',{restrictedOk:true}],
  // v0.534: client portal (read-only); the handler scopes every response to the caller's own orgId.
  [/^\/api\/portal(?:\/.*)?$/,'GET','portal.view'],
- [/^\/api\/portal\/requests$/,'POST','portal.request'],
- [/^\/api\/portal\/actions$/,'POST','portal.request'], // v0.618: client requests a gated action
- [/^\/api\/portal\/scan\/(site|code)$/,'POST','portal.request'], // v0.642: client runs a security scan
- [/^\/api\/portal\/team\/(?:invite|remove)$/,'POST','portal.team'],
+ [/^\/api\/portal\/team\/(?:invite|remove)$/,'POST','portal.team'], // team management needs the distinct portal.team perm — must precede the broad rule
+ // v0.762: every other client portal POST (requests, actions, scan/site|code|exposure, ownership/*, billing/upgrade, alerts/read, and future ones)
+ // is allowed at the route-guard with portal.request; each handler still checks its own permission and scopes to the caller's orgId.
+ [/^\/api\/portal\/.*$/,'POST','portal.request'],
  [/^\/api\/admin\/client-requests\/status$/,'POST','admin.view'],
  // administration
  [/^\/api\/admin\/users(?:\/[a-f0-9]{16})?$/,'GET','admin.users'],
