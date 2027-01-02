@@ -63,6 +63,7 @@ export function openSignups({dir},{now=()=>Date.now()}={}){
   listAll(){return load().sort((x,y)=>y.createdAt.localeCompare(x.createdAt));},
   inboxAll(){return load().sort((x,y)=>y.createdAt.localeCompare(x.createdAt)).slice(0,500).map(signupView);},
   counts(){const a=load();return {total:a.length,pending:a.filter(r=>r.status==='pending').length};},
+  emailForOrg(orgId){const a=load().filter(r=>String(r.orgId)===String(orgId)&&r.email).sort((x,y)=>String(y.createdAt).localeCompare(String(x.createdAt)));return a.length?a[0].email:null;}, // v0.786: client contact email for notifications
   setStatus(id,status,{by=null,scan=undefined}={}){if(!DECIDED.includes(status))return {error:'Unknown decision.'};
    const a=load();const r=a.find(x=>x.id===id);if(!r)return {error:'Signup not found.'};
    r.status=status;r.decidedBy=by||r.decidedBy||null;if(scan!==undefined)r.scan=!!scan;r.updatedAt=new Date(now()).toISOString();save(a);return {ok:true,signup:r};},

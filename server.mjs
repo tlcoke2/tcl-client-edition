@@ -54,6 +54,7 @@ import {createOwnershipStore,runExposureScan} from './src/phase643-client-owners
 import {openBilling,PLANS,getPlan} from './src/phase655-billing.mjs';
 import {openAccountRecovery,rosterAllFromIdentity,applyAccountDecision} from './src/phase667-account-recovery.mjs';
 import {createScanHistory,runScheduledReScans,targetOf,openOwnerDigest} from './src/phase679-scan-history.mjs';
+import {sendEmail,emailEnabled,emailHtml,ownerEmail,isEmail} from './src/phase691-email.mjs';
 import {validateSignup,buildSignup,openSignups,slugOrg} from './src/phase619-client-signup.mjs';
 import dns from 'node:dns';
 import {openRolloutGate} from './src/phase309-rollout.mjs';
@@ -924,7 +925,25 @@ async function handlerInner(req,res){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';const b=await bodyJson(req,2000);
         const r=billing.requestUpgrade(orgId,b.planId,{note:b.note,contact:b.contact});
         try{audit.record('portal.billing_upgrade',{org:orgId,ok:r.ok,plan:r.planId})}catch{}
-        return reply(res,r.ok?200:400,r);}
+        if(r.ok&&emailEnabled()){ // v0.786: notify the owner (approval needed) and, if we can, email the client payment instructions
+          const plan=getPlan(r.planId),price=plan.priceUSD?('$'+plan.priceUSD+'/mo'):'';
+          const oe=ownerEmail();
+          if(oe)sendEmail({to:oe,subject:'Payment/upgrade request from '+orgId+' ('+plan.name+')',
+            html:emailHtml('Client upgrade request',[
+              '<b>'+orgId+'</b> requested the <b>'+plan.name+'</b> plan ('+price+').',
+              r.note?('Note: '+r.note):'Paid online via PayPal checkout.',
+              r.contact?('Reply to: '+r.contact):'',
+              'Order reference: <code>'+r.orderRef+'</code>',
+              'Confirm the payment in PayPal, then activate the plan in your Workbench → Plan upgrade requests.'])}).catch(()=>{});
+          const clientEmail=isEmail(r.contact)?r.contact:signups.emailForOrg(orgId);
+          if(clientEmail)sendEmail({to:clientEmail,subject:'Your TCL Security '+plan.name+' plan — payment details',
+            html:emailHtml('Completing your '+plan.name+' upgrade',[
+              'Thanks for upgrading to the <b>'+plan.name+'</b> plan ('+price+').',
+              r.checkoutUrl?('Pay securely here: <a href="'+r.checkoutUrl+'">'+r.checkoutUrl+'</a>'):'The site administrator will send you payment details shortly.',
+              'Reference: <code>'+r.orderRef+'</code>',
+              'Your scanning is switched on as soon as payment is confirmed.'])}).catch(()=>{});
+        }
+        return reply(res,r.ok?200:400,{...r,emailed:emailEnabled()});}
       if(pathname==='/api/portal/report'&&req.method==='GET'){
         const orgId=(ctx.user&&ctx.user.orgId)||'default';
         const snap=snapshotStore.get(orgId); // v0.606: hosted renders the report from the published snapshot
@@ -3453,7 +3472,21 @@ server.listen(PORT,HOST,()=>{
     const scanSite=async url=>{let out=await runSiteScan(url,{resolver:scanResolver});if(out.ok){try{out=await enrichSiteScan(out)}catch{}}return out;};
     const targets=()=>ownershipStore.listAllVerified().filter(t=>{try{return scanEntitled(snapshotStore.get(t.org))||billing.scanEnabledFor(t.org)}catch{return false}});
     const tick=()=>runScheduledReScans({targets:targets(),scanSite,history:scanHistory})
-      .then(r=>{if(r.scanned)console.log('Scheduled re-scan:',r.scanned,'scanned,',r.alerted,'alert(s).');})
+      .then(r=>{if(r.scanned)console.log('Scheduled re-scan:',r.scanned,'scanned,',r.alerted,'alert(s).');
+        if(r.alerted&&emailEnabled()){ // v0.786: email the owner a digest, and each affected client (if we know their email)
+          const regressed=(r.results||[]).filter(x=>x.regressed);
+          const oe=ownerEmail();
+          if(oe)sendEmail({to:oe,subject:r.alerted+' client site(s) regressed — TCL Security',
+            html:emailHtml('Scheduled re-scan found regressions',[
+              r.alerted+' of your clients\u2019 sites changed for the worse in the latest automatic re-scan:',
+              regressed.map(x=>'• <b>'+x.org+'</b> — '+x.domain).join('<br>'),
+              'Open each client\u2019s workspace, or your Client security alerts panel, for details.'])}).catch(()=>{});
+          for(const x of regressed){const ce=signups.emailForOrg(x.org);
+            if(ce)sendEmail({to:ce,subject:'Security alert for '+x.domain,
+              html:emailHtml('A new security issue was found on your site',[
+                'Our automatic re-scan of <b>'+x.domain+'</b> found a new issue or a drop in your security grade.',
+                'Sign in to your portal to see the details and how to fix it.'])}).catch(()=>{});}
+        }})
       .catch(e=>console.error('Scheduled re-scan pass failed:',e.message));
     setTimeout(tick,90_000).unref?.(); // first pass shortly after boot
     setInterval(tick,hrs*3600_000).unref?.();
